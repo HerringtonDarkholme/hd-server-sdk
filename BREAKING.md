@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.0 — 2026-12-05
+
 - Local serving moves to `std.http`: import `HttpServer` and `serve` from
   std, grant `HttpServer = true`, and call `serve!(handler)`. The SDK’s
   `server` module, host trait, worker loop and Node provider are removed.
