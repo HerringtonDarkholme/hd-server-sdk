@@ -10,6 +10,6 @@
 - `finish` takes std’s `RequestEnd`, rather than an abandonment boolean.
   Buffered reads of large bodies return `BodyError.TooLarge` to the handler.
   The built-in listener does not emit the old SDK’s lifecycle JSON logs.
-- Requires the next hd-lang release; v0.0.8 does not contain `serve!`.
+- Requires hd-lang v0.0.9.
   Deployment adapter migration follows in the second PR; use the combined
   migration before preparing Cloudflare or Vercel output.
