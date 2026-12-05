@@ -1,3 +1,5 @@
+import { ACTIVE_LIMIT, BODY_LIMIT, HEADER_LIMIT, DEADLINE_MS } from "./fetch.ts";
+
 // std owns serving and cancellation. This maps its WireServer calls onto
 // the existing lease dispatcher; native effects remain in each lease owner.
 const ok = (value) => ({ ok: true, value });
@@ -111,13 +113,14 @@ export function createWireServer({ runtime, lookup, accept, grant, log }) {
     start(requested) {
       if (!grant.allows("HttpServer"))
         return { ok: false, error: { tag: "NotGranted", address: "platform" } };
+      const deadline = BigInt(DEADLINE_MS);
       limits = {
         ...requested,
-        concurrency: Math.min(requested.concurrency, 8),
-        body: Math.min(requested.body, 1048576),
-        headers: Math.min(requested.headers, 65536),
+        concurrency: Math.min(requested.concurrency, ACTIVE_LIMIT),
+        body: Math.min(requested.body, BODY_LIMIT),
+        headers: Math.min(requested.headers, HEADER_LIMIT),
         deadline: {
-          millis: requested.deadline.millis < 20000n ? requested.deadline.millis : 20000n,
+          millis: requested.deadline.millis < deadline ? requested.deadline.millis : deadline,
         },
       };
       return ok(limits);
@@ -153,10 +156,10 @@ export function createWireServer({ runtime, lookup, accept, grant, log }) {
     respond(id, head, more) {
       const lease = lookup(id);
       if (lease.responseHead) throw new Error("duplicate response");
-      lease.oversized = head.body.length > 1048576;
+      lease.oversized = head.body.length > BODY_LIMIT;
       lease.responseHead = { ...head, headers: head.headers.map(([name, value]) => [name, value]) };
       lease.responseChunks = lease.oversized ? [] : [new Uint8Array(head.body)];
-      lease.responseSize = lease.oversized ? 1048577 : head.body.length;
+      lease.responseSize = lease.oversized ? BODY_LIMIT + 1 : head.body.length;
       lease.streaming = more;
       return ok(undefined);
     },
@@ -165,10 +168,10 @@ export function createWireServer({ runtime, lookup, accept, grant, log }) {
       if (!lease.responseHead || !lease.streaming) return other("response is not streaming");
       // The Fetch profile rejects oversized responses after lease cleanup,
       // as before the migration. A transport limit is not a server failure.
-      // cost: copy at most the existing 1 MiB bound, then retain no chunks.
-      if (lease.oversized || lease.responseSize + chunk.length > 1048576) {
+      // cost: copy at most BODY_LIMIT bytes, then retain no chunks.
+      if (lease.oversized || lease.responseSize + chunk.length > BODY_LIMIT) {
         lease.oversized = true;
-        lease.responseSize = 1048577;
+        lease.responseSize = BODY_LIMIT + 1;
         lease.responseChunks.length = 0;
       } else {
         lease.responseChunks.push(new Uint8Array(chunk));

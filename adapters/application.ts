@@ -1,3 +1,4 @@
+import { ACTIVE_LIMIT } from "./fetch.ts";
 import { createLeaseDispatcher } from "./dispatcher.ts";
 import { createHttpClient } from "./http.ts";
 import { createRequestConsole } from "./console.ts";
@@ -240,7 +241,7 @@ export function createApplication({
       if (stopping) {
         throw new Error("server admission is closed");
       }
-      if (leases.size >= (wire?.limits()?.concurrency ?? 8)) {
+      if (leases.size >= (wire?.limits()?.concurrency ?? ACTIVE_LIMIT)) {
         return {
           response: unavailable(),
           cancelled: null,
@@ -278,7 +279,7 @@ export function createApplication({
     },
     stop() {
       stopping = true;
-      // cost: at most the negotiated concurrency (platform maximum eight).
+      // cost: at most the negotiated concurrency (platform maximum ACTIVE_LIMIT).
       // A polled accept may hold a lease without having delivered it yet.
       for (const lease of leases.values()) {
         if (!lease.accepted) {
