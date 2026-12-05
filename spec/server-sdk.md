@@ -4,22 +4,13 @@ Status: library specification draft.
 
 The SDK supplies deployment tasks and JavaScript platform adapters. Local
 serving is owned by [std.http](https://github.com/HerringtonDarkholme/hd-lang/blob/main/spec/std/http.md#serving).
-This migration requires hd-lang v0.0.9.
+This migration requires hd-lang v0.0.9 or newer.
 
 ## Request Values
 
-Use the corresponding `std.http` types and conversions; the SDK defines
-no duplicate server messages or errors.
-
-## Wire Messages And Conversion
-
-Use the corresponding `std.http` types and conversions; the SDK defines
-no duplicate server messages or errors.
-
-## Errors And Cancellation
-
-Use the corresponding `std.http` types and conversions; the SDK defines
-no duplicate server messages or errors.
+The SDK uses `std.http`'s request, response and error types and its
+`request_from_wire` and `response_to_wire` conversions. It defines no
+duplicate server messages or errors.
 
 ## Request Source
 
@@ -31,10 +22,6 @@ Deployment adapters implement std’s `WireServer` over retained application lea
 Use `std.http.serve!(handler)` with a one-request handler. Shared state is
 captured with `box` or supplied through an application provider; concurrency
 is configured with `HttpServer.with_limits(ServerLimits { ... })`.
-
-### Message Conversion
-
-Use std’s `request_from_wire` and `response_to_wire` conversions.
 
 ## Request Cleanup
 
