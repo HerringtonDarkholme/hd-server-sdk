@@ -17,13 +17,11 @@ pub fn main!() -> void $ HttpServer:
 
 ## Requirements
 
-- The `hd` command, from [hd-lang](https://github.com/HerringtonDarkholme/hd-lang).
-  This SDK migration needs the next hd-lang release: v0.0.8 lacks `serve!`.
-  Until that release, use a compiler built from hd-lang main
-  (`cargo build -p hd_command --features wasmtime`). After release, install with Cargo:
+- The `hd` command, [v0.0.9](https://github.com/HerringtonDarkholme/hd-lang/releases/tag/v0.0.9).
+  Install with Cargo:
 
   ```sh
-  cargo install hd-lang
+  cargo install hd-lang --version 0.0.9
   ```
 
 - Node.js 26. The local server and the deployment tasks run on it.
