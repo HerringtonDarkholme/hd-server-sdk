@@ -7,7 +7,7 @@ Details behind the Cloudflare and Vercel deployment tasks. The
 ## Cloudflare Deployment Task
 
 The sample includes `tasks/deploy-cloudflare.hd`, an ordinary task using
-`dep.server_sdk.deployment.cloudflare!`. Grant its SDK capability for local
+`dep.server_sdk.cloudflare!`. Grant its SDK capability for local
 task execution in the application's manifest:
 
 ```toml
@@ -16,7 +16,7 @@ task execution in the application's manifest:
 ```
 
 The installed SDK carries the JavaScript provider declared by its own
-`[host]` table, its runtime snapshot and its expected server ABI data. The
+`[host]` table, its portable runtime snapshot and the compiler’s generated server ABI codecs. The
 task needs no compiler checkout or compiler-cache path.
 
 From `examples/server-api`, prepare and validate the Worker locally:
@@ -28,17 +28,16 @@ wrangler deploy --dry-run --config cloudflare/wrangler.json
 ```
 
 Node runs the SDK's package-declared JavaScript provider. The task reads
-`build/debug/server_api.wasm` and its `.host.mjs` companion
-and writes `cloudflare/wrangler.json` with its complete payload. Artifact
+`build/debug/server_api.wasm` and writes `cloudflare/wrangler.json` with its complete payload. Artifact
 paths in the task resolve from the application root, including when the
 task is invoked from a nested directory. The task prepares files locally;
 Wrangler performs any later upload separately.
 
 Application permissions come from that root's production `[capabilities]`,
-including explicit consent to `dep.server_sdk.server.HttpServer`. Development
+including explicit consent to built-in `HttpServer`. Development
 consent to the Deployment task does not grant the deployed application's
-capabilities. Explicit denial through any alias of the request source
-rejects preparation. An imported primitive Clock or Random capability also
+capabilities. An old SDK selector cannot grant the built-in server. A false or absent
+`HttpServer` grant rejects preparation. An imported primitive Clock or Random capability also
 rejects preparation when production policy explicitly denies it.
 
 For Env, set `CloudflareOptions.env_bindings` to the names the Worker should
@@ -46,16 +45,15 @@ receive and grant those names in production policy. Only selected string
 bindings are exposed; configure their values through Cloudflare separately.
 The task records required names without reading or embedding values.
 
-Preparation checks the captured Wasm against the installed SDK's nominal
-request-source identity and expected boundary ABI. It checks the companion's
-contract header without executing its JavaScript body, then emits SDK-owned
-bindings. These checks establish ABI compatibility and provenance; they do
-not authenticate arbitrary compiler output.
-
-The server schema targets an hd-lang semantic version and the package-host
-ABI version. It hashes the SDK-owned `server.hd` declaration for maintenance,
-but does not hash std sources; an implementation-only std edit at the same
-hd-lang version needs no schema regeneration.
+Preparation captures the Wasm once, checks the synchronous driver exports
+and each supported physical import against the installed portable runtime,
+and requires the built-in `hd:HttpServer` boundary. Retired package-host
+contracts are refused. Preflight never instantiates the application or
+executes providers. Adjacent JavaScript is neither read nor shipped.
+There is no SDK-specific server schema or binding companion to regenerate.
+The runtime fingerprint records the exact compiler-owned codecs and source
+revision. These records establish provenance, without authenticating
+arbitrary compiler output.
 
 The SDK owns the output marker, generation store and regular `wrangler.json`
 selector. Repeated preparation selects a complete immutable generation and
@@ -66,7 +64,7 @@ It validates a retained destination before selecting it again. Untouched retaine
 generations are checked only by the explicit full audit below; other writers
 must leave reserved paths unchanged while preparation runs.
 
-The maintained deployment, output, schema and binding tests run with the
+The maintained deployment, output and portable-runtime tests run with the
 other SDK JavaScript tests. Local workerd probes exercised startup Env
 decoding, retained string bindings, outgoing Http grants, Clock and Random.
 They also exercised short and fixed twenty-second timeouts with cleanup
@@ -84,7 +82,7 @@ local behavior, not hosted acceptance, CPU startup or total isolate memory.
 ## Vercel Node Deployment Task
 
 The sample's `tasks/deploy-vercel.hd` uses
-`dep.server_sdk.deployment.vercel!` through the same Deployment capability
+`dep.server_sdk.vercel!` through the same Deployment capability
 as the Cloudflare task. Keep its development capability consent and the
 application's separate production grants in the root manifest.
 
@@ -95,7 +93,7 @@ hd build
 hd run deploy-vercel --engine node
 ```
 
-The task reads the built Wasm and binding companion and writes
+The task reads the built Wasm and writes
 `.vercel/output/config.json` with an immutable function generation. Vercel
 uploads are a separate step using its ordinary prebuilt-output workflow.
 The task performs no upload and requires no credentials. Its generated
@@ -115,7 +113,7 @@ value, including during startup. Native Node streams feed the SDK's
 bounded Fetch mapper, preserving request cancellation and separate
 Set-Cookie values. Whole-body limits remain one MiB in either direction.
 
-Production source consent, SDK identity, ABI and companion validation use
+Built-in server consent, supported imports and runtime validation use
 the same preparation checks as Cloudflare. Only explicitly selected
 string environment bindings reach the Env provider, subject to production
 grants. Their values are captured at Node entry initialization rather than
@@ -175,8 +173,8 @@ The SDK carries the platform-neutral host graph and its ABI model in `runtime/ru
 
 Snapshot source text uses LF independently of checkout line endings. Emitted files match those archived bytes.
 
-The fingerprint covers emitted names and bytes, the package-host ABI version and the source base revision. The content hashes identify the actual source even when maintenance runs on an uncommitted host edit. These are integrity and provenance records, not signatures. The package-host ABI version is distinct from a claim that every compiler/runtime ABI is versioned. The Cloudflare task validates the built module and companion data before publishing its local output.
+The fingerprint covers emitted names and bytes, the package-host ABI version and the source base revision. The content hashes identify the actual source even when maintenance runs on an uncommitted host edit. These are integrity and provenance records, not signatures. The package-host ABI version is distinct from a claim that every compiler/runtime ABI is versioned. The Cloudflare task validates the captured module’s exports and supported imports before publishing its local output.
 
 The installed SDK needs no compiler checkout, build companion or compiler cache to emit its runtime. The relocation control builds the sample, removes its HD source and SDK development provider, then uses the installed snapshot and production grants to serve counters 1, 2 and 3 and stop normally in a fresh Node process. Platform build validation remains part of each deploy task's acceptance.
 
-Repository maintainers refresh the generated snapshot with `node packaging/sync-runtime.ts` when the portable host graph changes. The maintained SDK tests reject a snapshot that differs from the current host sources. Application deploy tasks consume the snapshot and never run this repository-maintenance command.
+Repository maintainers refresh the generated snapshot with `node packaging/sync-runtime.ts /path/to/hd-lang` when the portable host graph changes. Set `HD_SDK_TEST_HD_LANG=/path/to/hd-lang` to run the source-parity maintenance test. The ordinary tests validate the installed snapshot’s integrity and relocation. Application deploy tasks consume the snapshot and never run this repository-maintenance command.

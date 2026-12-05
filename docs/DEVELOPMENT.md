@@ -46,6 +46,9 @@ HD_SDK_TEST_HD=/path/to/hd node --test --test-concurrency=1 test/*.test.ts
 ```
 
 `HD_SDK_TEST_HD` names an installed hd-lang v0.0.9 or newer compiler.
+Set `HD_SDK_TEST_HD_LANG` to a checkout of the same compiler revision
+(the v0.0.9 tag for that release) for the portable-runtime source-parity
+maintenance check.
 This repository has no tracked CI workflow to alter. No test needs a public
 listener, external network service or deployment credentials.
 

@@ -4,11 +4,10 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, cpSync, rmSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createCoreHost } from "../../../host/core.ts";
-import { createPackageRuntime } from "../../../host/package-providers.ts";
+import { runtime } from "./helpers/host.ts";
 import { createApplication } from "../adapters/application.ts";
 
-const root = fileURLToPath(new URL("../../../", import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
 const hd = process.env.HD_SDK_TEST_HD ?? resolve(root, "target/debug/hd");
 let directory, module, bindings;
 
@@ -28,13 +27,7 @@ before(() => {
     "the fixture really injects a guest panic",
   );
   const manifest = join(directory, "app/hd.toml");
-  writeFileSync(
-    manifest,
-    readFileSync(manifest, "utf8").replace(
-      "../../packages/server-sdk",
-      join(root, "packages/server-sdk"),
-    ),
-  );
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("../..", root));
   execFileSync(hd, ["build"], {
     cwd: join(directory, "app"),
     env: { ...process.env, HD_CACHE: join(directory, "cache") },
@@ -43,11 +36,6 @@ before(() => {
   });
   const build = join(directory, "app/build/debug");
   module = new WebAssembly.Module(readFileSync(join(build, "server_api.wasm")));
-  const binding = readdirSync(build).find((file) => file.endsWith(".host.mjs"));
-  assert.ok(binding, "the SDK package capability emits signature-generated bindings");
-  return import(pathToFileURL(join(build, binding)).href).then((value) => {
-    bindings = value;
-  });
 });
 after(() => {
   if (directory) {
@@ -58,13 +46,10 @@ after(() => {
 function application() {
   const errors = [],
     output = [];
-  const source = bindings.interfaces.find((item) => !item.handle);
   const app = createApplication({
     module,
-    bindings,
-    createCoreHost,
-    createPackageRuntime,
-    grants: { [source.selectors[0]]: true, Console: true, Clock: true },
+    runtime,
+    grants: { HttpServer: true, Console: true, Clock: true },
     sink: {
       out(text) {
         output.push(text);

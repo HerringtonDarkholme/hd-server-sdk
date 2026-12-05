@@ -41,6 +41,7 @@ export function createApplication({ module, grants, onReady, onStopped, log }) {
             lease: { generation: "1", sequence: "1", body: "private nested metadata" },
             stream: "out",
             text: "valid log",
+            bytes: new Uint8Array([0, 255, 128]),
             headers: "private metadata must not be copied",
           };
           parentPort.postMessage({
@@ -61,7 +62,10 @@ export function createApplication({ module, grants, onReady, onStopped, log }) {
             request: 1,
             record: { ...record, lease: { generation: "invalid", sequence: "1" } },
           });
+          log({ ...record, bytes: [0, 255, 128] });
+          log({ ...record, bytes: new Uint16Array([255]) });
           log(record);
+          record.bytes.fill(65);
         }
         if (request.url === "/trap") {
           throw new Error("private-error-must-never-leak");

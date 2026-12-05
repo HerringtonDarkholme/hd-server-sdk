@@ -1,10 +1,10 @@
 import { createApplication } from "./application.ts";
 import { responseHeaders } from "./http.ts";
 
-const BODY_LIMIT = 1024 * 1024;
-const HEADER_LIMIT = 64 * 1024;
-const ACTIVE_LIMIT = 8;
-const DEADLINE_MS = 20000;
+export const BODY_LIMIT = 1024 * 1024;
+export const HEADER_LIMIT = 64 * 1024;
+export const ACTIVE_LIMIT = 8;
+export const DEADLINE_MS = 20000;
 const CLEANUP_BACKSTOP_MS = 200;
 const encoder = new TextEncoder();
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
@@ -400,6 +400,7 @@ export function createFetchHandler(
         if (!result || result.cancelled) {
           return errorResponse(500);
         }
+        if (result.failed === true) return Response.error();
         try {
           return platformResponse(result.response, request.method);
         } catch {

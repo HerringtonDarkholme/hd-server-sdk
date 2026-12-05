@@ -183,7 +183,6 @@ pub fn main!() -> Result[void, DeploymentError] $ Console + Deployment:
             name: "my-server",
             artifacts: Artifacts {
                 wasm: "build/debug/my-server.wasm",
-                bindings: "build/debug/my-server.host.mjs",
                 output: "cloudflare",
             },
             compatibility_date: "2026-10-23",
@@ -227,7 +226,6 @@ pub fn main!() -> Result[void, DeploymentError] $ Console + Deployment:
             name: "my-server",
             artifacts: Artifacts {
                 wasm: "build/debug/my-server.wasm",
-                bindings: "build/debug/my-server.host.mjs",
                 output: ".vercel/output",
             },
             supervisor: SupervisorPolicy {

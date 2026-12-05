@@ -8,24 +8,36 @@ import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readPortableRuntime, emitPortableRuntime } from "../packaging/portable-runtime.ts";
 import { runtimeSources } from "../packaging/runtime-model.ts";
-import { readHostSources } from "../../../scripts/host-emission.ts";
+import { readTypeScriptJavaScript } from "../packaging/typescript-emission.ts";
 
-const root = fileURLToPath(new URL("../../../", import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
 const archive = new URL("../runtime/runtime-sources.json", import.meta.url);
 
-test("the SDK snapshot matches the canonical portable host and ABI sources", async () => {
-  const snapshot = await readPortableRuntime();
-  const emitted = await readHostSources(root, runtimeSources);
-  for (const name of Object.keys(runtimeSources)) {
-    assert.equal(snapshot.files[name], emitted[name], name);
-  }
-  const schema = await readFile(join(root, "crates/hd_host_abi/src/schema.rs"), "utf8");
-  assert.equal(
-    snapshot.packageHostABI,
-    Number(schema.match(/^pub const VERSION: u32 = (\d+);$/m)[1]),
-  );
-  assert.ok(Object.isFrozen(snapshot.files));
-});
+test(
+  "the SDK snapshot matches the canonical portable host and ABI sources",
+  {
+    skip:
+      !process.env.HD_SDK_TEST_HD_LANG &&
+      "set HD_SDK_TEST_HD_LANG for compiler-source maintenance checks",
+  },
+  async () => {
+    const snapshot = await readPortableRuntime();
+    const compiler = process.env.HD_SDK_TEST_HD_LANG;
+    for (const [name, source] of Object.entries(runtimeSources)) {
+      const file = pathToFileURL(join(compiler, source));
+      const emitted = source.endsWith(".ts")
+        ? String(await readTypeScriptJavaScript(file, source))
+        : await readFile(file, "utf8");
+      assert.equal(snapshot.files[name], emitted, name);
+    }
+    const schema = await readFile(join(compiler, "crates/hd_host_abi/src/schema.rs"), "utf8");
+    assert.equal(
+      snapshot.packageHostABI,
+      Number(schema.match(/^pub const VERSION: u32 = (\d+);$/m)[1]),
+    );
+    assert.ok(Object.isFrozen(snapshot.files));
+  },
+);
 
 for (const [name, mutate] of [
   ["unknown format", (value) => (value.format = 2)],
@@ -81,13 +93,17 @@ test(
     const directory = await mkdtemp(join(tmpdir(), "hd-runtime-installed-"));
     try {
       const sdk = join(directory, "sdk");
-      cpSync(join(root, "packages/server-sdk"), sdk, { recursive: true });
+      cpSync(root, sdk, {
+        recursive: true,
+        filter: (path) =>
+          ![".git", "build", "target", "node_modules"].includes(path.split("/").at(-1)),
+      });
       const app = join(directory, "app");
       cpSync(join(root, "examples/server-api"), app, { recursive: true });
       const manifest = join(app, "hd.toml");
       writeFileSync(
         manifest,
-        readFileSync(manifest, "utf8").replace('"../../packages/server-sdk"', JSON.stringify(sdk)),
+        readFileSync(manifest, "utf8").replace('"../.."', JSON.stringify(sdk)),
       );
       const hd = process.env.HD_SDK_TEST_HD ?? resolve(root, "target/debug/hd");
       execFileSync(hd, ["build", "--engine", "node"], {
@@ -97,8 +113,10 @@ test(
         timeout: 30000,
       });
       const build = join(app, "build/debug");
-      const binding = readdirSync(build).find((name) => name.endsWith(".host.mjs"));
-      assert.ok(binding);
+      assert.equal(
+        readdirSync(build).some((name) => name.endsWith(".host.mjs")),
+        false,
+      );
       rmSync(join(app, "src"), { recursive: true });
       rmSync(join(sdk, "src"), { recursive: true });
       rmSync(join(sdk, "providers"), { recursive: true });
@@ -112,19 +130,15 @@ import { readFile } from "node:fs/promises";
 import { emitPortableRuntime } from ${url(join(sdk, "packaging/portable-runtime.ts"))};
 import { readProductionGrants } from ${url(join(sdk, "packaging/grants.ts"))};
 import { createApplication } from ${url(join(sdk, "adapters/application.ts"))};
-import * as bindings from ${url(join(build, binding))};
-const runtime = await emitPortableRuntime(${JSON.stringify(join(directory, "emitted-runtime"))});
-const { createCoreHost } = await import(runtime.coreURL);
-const { createPackageRuntime } = await import(runtime.packageProvidersURL);
+const emitted = await emitPortableRuntime(${JSON.stringify(join(directory, "emitted-runtime"))});
+const runtime = await import(emitted.coreURL);
 const module = new WebAssembly.Module(await readFile(${JSON.stringify(join(build, "server_api.wasm"))}));
 const sections = WebAssembly.Module.customSections(module, "hd.capabilities");
-assert.equal(sections.length, 1);
-assert.equal(new DataView(sections[0]).getUint32(0, true), runtime.packageHostABI);
-assert.deepEqual(new Uint8Array(sections[0]), bindings.contract);
+assert.equal(sections.length, 0);
 const output = [], errors = [], counts = [];
 let stopped;
 const completion = new Promise((resolve) => { stopped = resolve; });
-const application = createApplication({ module, bindings, createCoreHost, createPackageRuntime,
+const application = createApplication({ module, runtime,
   grants: await readProductionGrants(${JSON.stringify(app)}),
   sink: { out: (text) => output.push(text), err: (text) => errors.push(text) }, onStopped: stopped });
 for (const message of ["one", "two", "three"]) {

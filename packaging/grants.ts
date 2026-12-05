@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { parse } from "./vendor/smol-toml/parse.js";
 
 const unscoped = new Set(["Console", "ConsoleInput", "Args", "Clock", "Random"]);
-const scoped = new Set(["Env", "FsRead", "FsWrite", "Process", "Http", "Net", "Sys"]);
+const scoped = new Set(["Env", "FsRead", "FsWrite", "Process", "Http", "HttpServer", "Net", "Sys"]);
 const identifier = /^[_\p{XID_Start}][_\p{XID_Continue}]*$/u;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const invalid = (message) => new Error(`hd.toml: ${message}`);

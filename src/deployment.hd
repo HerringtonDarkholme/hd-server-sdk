@@ -1,6 +1,5 @@
 pub struct Artifacts:
     pub wasm: string
-    pub bindings: string
     pub output: string
 
 pub struct CloudflareOptions:
@@ -28,7 +27,6 @@ pub struct DeploymentReceipt:
     pub directory: string
     pub runtime_fingerprint: string
     pub wasm_sha256: string
-    pub bindings_sha256: string
 
 @error
 pub enum DeploymentError:

@@ -84,6 +84,11 @@ function validatedIncoming(incoming) {
 }
 
 async function sendResponse(incoming, outgoing, response, body) {
+  if (response.type === "error") {
+    body?.cancel().catch(() => {});
+    outgoing.destroy();
+    return;
+  }
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (outgoing.destroyed) {
     return;

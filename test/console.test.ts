@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { test } from "node:test";
+import { createWireServer } from "../adapters/wire-server.ts";
 import { createRequestConsole } from "../adapters/console.ts";
 import { createLeaseDispatcher } from "../adapters/dispatcher.ts";
 
@@ -84,4 +85,66 @@ test("a throwing log observer does not prevent later delivery or lease completio
   lease.finish(true);
   assert.equal((await lease.run()).abandoned, true);
   assert.deepEqual(delivered, ["first", "second"]);
+});
+
+test("raw Console records own invalid UTF-8 bytes and retain the lossy text", async () => {
+  const dispatcher = createLeaseDispatcher({ drive() {} });
+  const lease = dispatcher.open("bytes"),
+    records = [];
+  const console = createRequestConsole(lease, {
+    policy: { allows: () => true },
+    write: (record) => records.push(record),
+  });
+  const input = new Uint8Array([0, 255, 195, 40]);
+  console.write_bytes(input);
+  console.write_error_bytes(input);
+  input.fill(65);
+  lease.finish(false);
+  await lease.run();
+  for (const record of records) {
+    assert.equal(record.version, 1);
+    assert.ok(record.bytes instanceof Uint8Array);
+    assert.deepEqual(record.bytes, new Uint8Array([0, 255, 195, 40]));
+    assert.equal(record.text, new TextDecoder().decode(new Uint8Array([0, 255, 195, 40])));
+  }
+  assert.notEqual(records[0].bytes, records[1].bytes);
+});
+
+test("request byte-writer flush joins queued logging in the lease owner", async () => {
+  const owner = new AsyncLocalStorage(),
+    records = [];
+  const dispatcher = createLeaseDispatcher({ drive() {} });
+  const lease = { ...dispatcher.open("flush") };
+  const wire = createWireServer({
+    runtime: {
+      createRequestConsole,
+      pendingOperation: (poll, done, abort, finish, subscribe) => ({
+        poll,
+        done,
+        abort,
+        finish,
+        subscribe,
+      }),
+    },
+    lookup: () => lease,
+    grant: { allows: () => true },
+    log: (record) => records.push({ owner: owner.getStore(), record }),
+  });
+  const console = wire.console({});
+  const handle = wire.provider.console(lease.id);
+  const writer = wire.provider["Console.stdout"](handle);
+  console["Write.write"](writer, new Uint8Array([255, 0]));
+  const flushed = console["Write.flush"](writer);
+  assert.equal(flushed.poll(), false);
+  assert.equal(records.length, 0);
+  const running = owner.run("request owner", () => lease.run());
+  assert.equal(flushed.poll(), true);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].owner, "request owner");
+  assert.deepEqual(records[0].record.bytes, new Uint8Array([255, 0]));
+  assert.deepEqual(flushed.done(), { ok: true, value: undefined });
+  flushed.finish();
+  lease.finish(false);
+  await running;
+  assert.equal(dispatcher.active(), 0);
 });

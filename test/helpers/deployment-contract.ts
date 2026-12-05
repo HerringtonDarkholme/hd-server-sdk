@@ -1,4 +1,4 @@
-import { Enc } from "../../../../host/wire.ts";
+import { Enc } from "./host.ts";
 function value(error, [tag, left, right]) {
   error.leb(tag);
   const fields = (fs) => {
@@ -94,15 +94,28 @@ export function transformSection(wasm, transform) {
   return Buffer.concat(parts);
 }
 export function withContract(wasm, contract) {
-  return transformSection(wasm, (id, bytes) => {
+  let found = false;
+  const result = transformSection(wasm, (id, bytes) => {
     if (id === 0) {
       const [length, at] = leb(bytes, 0);
       if (bytes.subarray(at, at + length).toString("utf8") === "hd.capabilities") {
+        found = true;
         return new Uint8Array([...new Enc().str("hd.capabilities").done(), ...contract]);
       }
     }
     return bytes;
   });
+  if (found) return result;
+  const custom = new Enc().str("hd.capabilities").done();
+  return Buffer.concat([
+    result,
+    Buffer.from(
+      new Enc()
+        .leb(0)
+        .bytes(new Uint8Array([...custom, ...contract]))
+        .done(),
+    ),
+  ]);
 }
 export function withImportModule(wasm, before, after) {
   let changed = false;

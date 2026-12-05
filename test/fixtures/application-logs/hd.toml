@@ -3,6 +3,6 @@ name = "application_logs"
 [dependencies]
 server_sdk = { path = "../../.." }
 [capabilities]
-"dep.server_sdk.server.HttpServer" = true
+HttpServer = true
 Console = true
 Clock = true

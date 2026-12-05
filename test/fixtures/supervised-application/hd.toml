@@ -3,6 +3,6 @@ name = "lifecycle"
 [dependencies]
 server_sdk = { path = "../../.." }
 [capabilities]
-"dep.server_sdk.server.HttpServer" = true
+HttpServer = true
 Http = true
 Clock = true

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createGrant, isAsciiUrl, writtenHost } from "../../../host/core.ts";
+import { createGrant, isAsciiUrl, writtenHost } from "./helpers/host.ts";
 import { createHttpClient, responseHeaders } from "../adapters/http.ts";
 const request = (url, options = {}) => ({
   url,
