@@ -12,28 +12,18 @@ import {
 import { rm } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readPackageContract } from "../../../host/package-providers.ts";
 import { fixture, environment, repository } from "./helpers/deployment-fixture.ts";
-import {
-  encode,
-  contractSection,
-  withContract,
-  withImportModule,
-  companionHeader,
-} from "./helpers/deployment-contract.ts";
+import { encode, withContract, withImportModule } from "./helpers/deployment-contract.ts";
 
 const compiled = fixture();
 after(() => rm(compiled.directory, { recursive: true, force: true }));
-const { app, wasmPath, bindingsPath, wasm, companion, manifest, run } = compiled;
-const originalManifest = readFileSync(manifest, "utf8").replaceAll("\r\n", "\n"),
-  contract = contractSection(wasm);
-const interfaces = readPackageContract(contract),
-  sdkIdentity = interfaces.find((i) => !i.handle).identity;
+const { app, wasmPath, wasm, manifest, run } = compiled;
+const bindingsPath = join(app, "build/debug/untrusted.host.mjs");
+const originalManifest = readFileSync(manifest, "utf8").replaceAll("\r\n", "\n");
 const output = join(app, "cloudflare"),
   selector = join(output, "wrangler.json");
 const marker = join(compiled.directory, "UNTRUSTED-JAVASCRIPT-EXECUTED");
-const malicious = (bytes) =>
-  companionHeader(bytes) +
+const malicious = () =>
   `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)},'untrusted companion body'); throw Error('must not execute');\n`;
 const selected = () => JSON.parse(readFileSync(selector, "utf8"));
 const base = () => dirname(join(output, selected().main));
@@ -57,7 +47,6 @@ async function changed(operation, unchanged = true) {
     await operation();
   } finally {
     writeFileSync(wasmPath, wasm);
-    writeFileSync(bindingsPath, companion);
     writeFileSync(manifest, originalManifest);
   }
   if (before && unchanged) {
@@ -66,11 +55,10 @@ async function changed(operation, unchanged = true) {
 }
 
 test("ordinary build and deploy task publishes complete output from a nested package directory", () => {
-  writeFileSync(bindingsPath, malicious(contract));
+  writeFileSync(bindingsPath, malicious());
   try {
     ordinaryTask(true, join(app, "src"));
   } finally {
-    writeFileSync(bindingsPath, companion);
   }
   const config = selected();
   assert.equal(config.name, "server-api");
@@ -81,41 +69,28 @@ test("ordinary build and deploy task publishes complete output from a nested pac
   for (const name of [
     "entry.js",
     "app.wasm",
-    "bindings.js",
     "grants.json",
     "sdk/application.js",
-    "sdk/contract-bindings.js",
+    "sdk/wire-server.js",
     "runtime/core.js",
     "runtime/package-providers.js",
   ]) {
     assert.ok(existsSync(join(directory, name)), name);
   }
-  for (const name of [
-    "runtimeFingerprint",
-    "wasmSha256",
-    "bindingsSha256",
-    "sourceBindingsSha256",
-    "schemaFingerprint",
-  ]) {
+  for (const name of ["runtimeFingerprint", "wasmSha256"]) {
     assert.match(receipt[name], /^[0-9a-f]{64}$/);
   }
-  assert.ok(
-    !readFileSync(join(directory, "bindings.js"), "utf8").includes("untrusted companion body"),
-  );
+  assert.equal(existsSync(join(directory, "bindings.js")), false);
   assert.ok(!existsSync(join(app, "build/debug/server_api.host.json")));
   assert.ok(!readdirSync(directory).some((name) => name.endsWith(".hd")));
 });
 
 test(
-  "emitted data-only bindings and public core run the retained application through stop",
+  "emitted std runtime runs the retained application through stop",
   { timeout: 10000 },
   async () => {
-    const directory = base(),
-      bindings = await import(pathToFileURL(join(directory, "bindings.js")).href);
-    const { createCoreHost } = await import(pathToFileURL(join(directory, "runtime/core.js")).href);
-    const { createPackageRuntime } = await import(
-      pathToFileURL(join(directory, "runtime/package-providers.js")).href
-    );
+    const directory = base();
+    const runtime = await import(pathToFileURL(join(directory, "runtime/core.js")).href);
     const { createApplication } = await import(
       pathToFileURL(join(directory, "sdk/application.js")).href
     );
@@ -128,9 +103,7 @@ test(
     });
     const application = createApplication({
       module: new WebAssembly.Module(readFileSync(join(directory, "app.wasm"))),
-      bindings,
-      createCoreHost,
-      createPackageRuntime,
+      runtime,
       grants: JSON.parse(readFileSync(join(directory, "grants.json"), "utf8")),
       sink: { out: (text) => out.push(text), err: (text) => err.push(text) },
       onStopped: stopped,
@@ -166,14 +139,8 @@ test("production denial wins over development allowance at deploy time", () =>
     writeFileSync(
       manifest,
       originalManifest
-        .replace(
-          '"dep.server_sdk.server.HttpServer" = true',
-          '"dep.server_sdk.server.HttpServer" = false',
-        )
-        .replace(
-          "[dev-capabilities]\n",
-          '[dev-capabilities]\n"dep.server_sdk.server.HttpServer" = true\n',
-        ),
+        .replace("HttpServer = true", "HttpServer = false")
+        .replace("[dev-capabilities]\n", "[dev-capabilities]\nHttpServer = true\n"),
     );
     ordinaryTask(false);
   }));
@@ -182,64 +149,42 @@ test("development denial does not replace explicit production allowance", () =>
   changed(() => {
     writeFileSync(
       manifest,
-      originalManifest.replace(
-        "[dev-capabilities]\n",
-        '[dev-capabilities]\n"dep.server_sdk.server.HttpServer" = false\n',
-      ),
+      originalManifest.replace("[dev-capabilities]\n", "[dev-capabilities]\nHttpServer = false\n"),
     );
     // Invoke the ordinary task: its deployment capability is still development consent.
     ordinaryTask();
     const grants = JSON.parse(readFileSync(join(base(), "grants.json"), "utf8"));
-    assert.equal(grants["dep.server_sdk.server.HttpServer"], true);
+    assert.equal(grants.HttpServer, true);
     assert.equal(Object.hasOwn(grants, "dep.server_sdk.deployment.Deployment"), false);
   }, false));
 
-for (const kind of [
-  "foreign SDK",
-  "false alias",
-  "source method shape",
-  "returned-handle method shape",
-]) {
-  test(`paired artifact metadata cannot bypass ${kind}`, () =>
+for (const kind of ["empty", "foreign SDK", "malformed"]) {
+  test(`retired package-host contract is refused: ${kind}`, () =>
     changed(() => {
-      const declarations = structuredClone(interfaces),
-        source = declarations.find((i) => !i.handle);
-      if (kind === "foreign SDK") {
-        source.identity.package = "foreign:" + source.identity.package;
-      }
-      if (kind === "false alias") {
-        source.selectors.push("dep.sdk_alias.server.HttpServer");
-        writeFileSync(
-          manifest,
-          originalManifest.replace(
-            "[capabilities]\n",
-            '[capabilities]\n"dep.sdk_alias.server.HttpServer" = false\n',
-          ),
-        );
-      }
-      if (kind === "source method shape") {
-        source.methods[0].member = "forged";
-      }
-      if (kind === "returned-handle method shape") {
-        const method = declarations.find((i) => i.handle && i.methods.length).methods[0];
-        method.wait = method.wait === "may" ? "never" : "may";
-      }
-      const bytes = encode(declarations);
+      const root = {
+        identity: { package: "foreign", version: "1", trait_path: "server.HttpServer" },
+        module: "hd:pkg:foreign",
+        selectors: ["dep.alias.server.HttpServer"],
+        handle: false,
+        methods: [],
+      };
+      const bytes =
+        kind === "malformed" ? new Uint8Array([255]) : encode(kind === "empty" ? [] : [root]);
       writeFileSync(wasmPath, withContract(wasm, bytes));
-      writeFileSync(bindingsPath, malicious(bytes));
       ordinaryTask(false);
     }));
 }
 
-test("stale companion metadata refuses deployment without evaluating its body", () =>
+test("an old SDK selector cannot grant the built-in server", () =>
   changed(() => {
-    const bytes = contract.slice();
-    bytes[bytes.length - 1] ^= 1;
-    writeFileSync(bindingsPath, malicious(bytes));
+    writeFileSync(
+      manifest,
+      originalManifest.replace("HttpServer = true", '\"dep.server_sdk.server.HttpServer\" = true'),
+    );
     ordinaryTask(false);
   }));
 
-test("unknown physical package import is rejected despite valid paired contract data", () =>
+test("unknown physical builtin import is rejected before publication", () =>
   changed(() => {
     const bytes = Buffer.from(wasm),
       at = bytes.indexOf(Buffer.from("accept.finish"));
@@ -320,8 +265,7 @@ for (const [api, names] of [[fs, ["readFileSync", "statSync", "lstatSync", "acce
   }
 syncBuiltinESMExports();
 const { packageCloudflare } = await import(${url("sdk/packaging/cloudflare.ts")});
-const options = ${JSON.stringify({ rootDirectory: join(moved, "app"), wasmPath: join(moved, "app/build/debug/server_api.wasm"), bindingsPath: join(moved, "app/build/debug/server_api.host.mjs"), outputDirectory: join(moved, "app/relocated-cloudflare"), name: "relocated", compatibilityDate: "2026-10-23", expectedSDKIdentity: sdkIdentity })};
-await assert.rejects(packageCloudflare({...options,expectedSDKIdentity:null}), /trusted installed SDK identity/);
+const options = ${JSON.stringify({ rootDirectory: join(moved, "app"), wasmPath: join(moved, "app/build/debug/server_api.wasm"), outputDirectory: join(moved, "app/relocated-cloudflare"), name: "relocated", compatibilityDate: "2026-10-23" })};
 for (const patch of [{name:"Uppercase"},{name:""},{name:"x".repeat(64)},{compatibilityDate:"2026-02-30"},{outputDirectory:options.rootDirectory}])
   await assert.rejects(packageCloudflare({...options,...patch}));
 const receipt = await packageCloudflare(options);

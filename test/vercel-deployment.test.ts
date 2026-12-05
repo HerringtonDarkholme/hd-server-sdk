@@ -7,19 +7,13 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packageVercelNode, validatePolicy } from "../packaging/vercel.ts";
-import { readPackageContract } from "../../../host/package-providers.ts";
 import { fixture, environment } from "./helpers/deployment-fixture.ts";
-import {
-  encode,
-  contractSection,
-  companionHeader,
-  withContract,
-  withImportModule,
-} from "./helpers/deployment-contract.ts";
+import { encode, withContract, withImportModule } from "./helpers/deployment-contract.ts";
 
 const compiled = fixture();
 after(() => rm(compiled.directory, { recursive: true, force: true }));
-const { app, sdk, run, wasm, wasmPath, bindingsPath, manifest, companion } = compiled;
+const { app, sdk, run, wasm, wasmPath, manifest } = compiled;
+const bindingsPath = join(app, "build/debug/untrusted.host.mjs");
 const originalManifest = readFileSync(manifest, "utf8").replaceAll("\r\n", "\n");
 const task = join(app, "tasks/deploy-vercel.hd");
 const originalTask = readFileSync(task, "utf8").replaceAll("\r\n", "\n");
@@ -29,9 +23,6 @@ const oneWorkerTask = originalTask
   .replace("workers: 8", "workers: 1");
 assert.notEqual(oneWorkerTask, originalTask);
 writeFileSync(task, oneWorkerTask);
-const contract = contractSection(wasm),
-  interfaces = readPackageContract(contract);
-const expectedSDKIdentity = interfaces.find((i) => !i.handle).identity;
 const output = join(app, ".vercel/output"),
   selector = join(output, "config.json");
 const selected = () => JSON.parse(readFileSync(selector, "utf8"));
@@ -39,8 +30,7 @@ const functionDirectory = () =>
   join(output, "functions", selected().routes[0].dest.slice(1) + ".func");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const marker = join(compiled.directory, "UNTRUSTED-VERCEL-COMPANION");
-const malicious = (bytes) =>
-  companionHeader(bytes) +
+const malicious = () =>
   `import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(marker)},'unsafe source JavaScript');\nthrow Error('do not execute');\n`;
 const policy = () => ({
   workers: 1,
@@ -55,10 +45,8 @@ const policy = () => ({
 const options = (name) => ({
   rootDirectory: app,
   wasmPath,
-  bindingsPath,
   outputDirectory: join(compiled.directory, name),
   name,
-  expectedSDKIdentity,
   policy: policy(),
 });
 function ordinaryTask(ok = true, cwd = app) {
@@ -81,7 +69,6 @@ async function changed(operation, unchanged = true) {
     await operation();
   } finally {
     writeFileSync(wasmPath, wasm);
-    writeFileSync(bindingsPath, companion);
     writeFileSync(manifest, originalManifest);
     writeFileSync(task, oneWorkerTask);
   }
@@ -91,11 +78,10 @@ async function changed(operation, unchanged = true) {
 }
 
 test("ordinary Vercel facade task prepares complete Build Output v3 from nested CWD", () => {
-  writeFileSync(bindingsPath, malicious(contract));
+  writeFileSync(bindingsPath, malicious());
   try {
     ordinaryTask(true, join(app, "src"));
   } finally {
-    writeFileSync(bindingsPath, companion);
   }
   const config = selected();
   assert.equal(config.version, 3);
@@ -115,7 +101,7 @@ test("ordinary Vercel facade task prepares complete Build Output v3 from nested 
   for (const file of [
     "index.js",
     "app.wasm",
-    "bindings.js",
+    "sdk/wire-server.js",
     "grants.json",
     "deployment.json",
     "runtime/core.js",
@@ -127,11 +113,7 @@ test("ordinary Vercel facade task prepares complete Build Output v3 from nested 
   }
   const receipt = JSON.parse(readFileSync(join(directory, "deployment.json"), "utf8"));
   assert.equal(receipt.wasmSha256, hash(wasm));
-  assert.equal(receipt.sourceBindingsSha256, hash(Buffer.from(malicious(contract))));
-  assert.equal(receipt.bindingsSha256, hash(readFileSync(join(directory, "bindings.js"))));
-  assert.ok(
-    !readFileSync(join(directory, "bindings.js"), "utf8").includes("unsafe source JavaScript"),
-  );
+  assert.equal(existsSync(join(directory, "bindings.js")), false);
 });
 
 test("SDK library tests reach every declared host through the public facade", () => {
@@ -143,14 +125,8 @@ test("current production false rejects Vercel preparation despite development tr
     writeFileSync(
       manifest,
       originalManifest
-        .replace(
-          '"dep.server_sdk.server.HttpServer" = true',
-          '"dep.server_sdk.server.HttpServer" = false',
-        )
-        .replace(
-          "[dev-capabilities]\n",
-          '[dev-capabilities]\n"dep.server_sdk.server.HttpServer" = true\n',
-        ),
+        .replace("HttpServer = true", "HttpServer = false")
+        .replace("[dev-capabilities]\n", "[dev-capabilities]\nHttpServer = true\n"),
     );
     ordinaryTask(false);
   }));
@@ -159,45 +135,35 @@ test("production true remains effective despite development false", () =>
   changed(() => {
     writeFileSync(
       manifest,
-      originalManifest.replace(
-        "[dev-capabilities]\n",
-        '[dev-capabilities]\n"dep.server_sdk.server.HttpServer" = false\n',
-      ),
+      originalManifest.replace("[dev-capabilities]\n", "[dev-capabilities]\nHttpServer = false\n"),
     );
     ordinaryTask();
     const grants = JSON.parse(readFileSync(join(functionDirectory(), "grants.json"), "utf8"));
-    assert.equal(grants["dep.server_sdk.server.HttpServer"], true);
+    assert.equal(grants.HttpServer, true);
     assert.equal(Object.hasOwn(grants, "dep.server_sdk.deployment.Deployment"), false);
   }, false));
 
-for (const kind of ["false alias", "foreign nominal SDK", "stale companion"]) {
-  test(`Vercel task rejects ${kind} without changing the selected function`, () =>
-    changed(() => {
-      const declarations = structuredClone(interfaces),
-        source = declarations.find((i) => !i.handle);
-      if (kind === "false alias") {
-        source.selectors.push("dep.alias.server.HttpServer");
-        writeFileSync(
-          manifest,
-          originalManifest.replace(
-            "[capabilities]\n",
-            '[capabilities]\n"dep.alias.server.HttpServer" = false\n',
-          ),
-        );
-      }
-      if (kind === "foreign nominal SDK") {
-        source.identity.package = "foreign:" + source.identity.package;
-      }
-      const bytes = encode(declarations);
-      if (kind !== "stale companion") {
-        writeFileSync(wasmPath, withContract(wasm, bytes));
-      } else {
-        bytes[bytes.length - 1] ^= 1;
-      }
-      writeFileSync(bindingsPath, malicious(bytes));
-      ordinaryTask(false);
-    }));
-}
+test("Vercel refuses retired SDK package contracts without replacing output", () =>
+  changed(() => {
+    const root = {
+      identity: { package: "foreign", version: "1", trait_path: "server.HttpServer" },
+      module: "hd:pkg:foreign",
+      selectors: ["dep.alias.server.HttpServer"],
+      handle: false,
+      methods: [],
+    };
+    writeFileSync(wasmPath, withContract(wasm, encode([root])));
+    ordinaryTask(false);
+  }));
+
+test("Vercel refuses an old SDK grant without built-in consent", () =>
+  changed(() => {
+    writeFileSync(
+      manifest,
+      originalManifest.replace("HttpServer = true", '\"dep.server_sdk.server.HttpServer\" = true'),
+    );
+    ordinaryTask(false);
+  }));
 
 test("physical import mismatches and primitive denials reject before output", () =>
   changed(() => {
@@ -226,7 +192,7 @@ test("physical import mismatches and primitive denials reject before output", ()
     }
   }));
 
-test("captured policy, binding names and artifact bytes resist caller and on-disk mutation", async () =>
+test("captured policy, environment names and artifact bytes resist caller and on-disk mutation", async () =>
   changed(async () => {
     const input = options("captured-policy"),
       originalPolicy = { ...input.policy };
@@ -239,7 +205,7 @@ test("captured policy, binding names and artifact bytes resist caller and on-dis
           input.policy.requestMs = 1;
           input.envBindings.push("UNGRANTED_NAME");
           writeFileSync(wasmPath, "no longer valid Wasm");
-          writeFileSync(bindingsPath, malicious(contract));
+          writeFileSync(bindingsPath, malicious());
         }
       },
     };
@@ -251,7 +217,6 @@ test("captured policy, binding names and artifact bytes resist caller and on-dis
     );
     assert.deepEqual(readFileSync(join(directory, "app.wasm")), wasm);
     assert.equal(result.wasmSha256, hash(wasm));
-    assert.equal(result.sourceBindingsSha256, hash(Buffer.from(companion)));
     const entry = readFileSync(join(directory, "index.js"), "utf8");
     assert.ok(entry.includes("const policy=" + JSON.stringify(originalPolicy)));
     assert.ok(entry.includes("const names=[]"));

@@ -28,7 +28,6 @@ function harness(policy = {}, fixture, log = () => {}) {
     program: Object.freeze({
       module,
       runtimeURL: new URL("./fixtures/supervisor/runtime.ts", import.meta.url).href,
-      bindingsURL: new URL("./fixtures/supervisor/bindings.ts", import.meta.url).href,
       applicationURL: new URL("./fixtures/supervisor/application.ts", import.meta.url).href,
       grants: Object.freeze({ fixture }),
     }),
@@ -263,6 +262,8 @@ test(
       assert.equal(body(await testHarness.supervisor.dispatch(request("/ok"))), "2");
       assert.equal(records.length, 1);
       assert.equal(records[0].text, "valid log");
+      assert.ok(records[0].bytes instanceof Uint8Array);
+      assert.deepEqual(records[0].bytes, new Uint8Array([0, 255, 128]));
       assert.equal(records[0].request, 1);
       assert.equal(records[0].headers, undefined);
       assert.deepEqual(records[0].lease, { generation: "1", sequence: "1" });

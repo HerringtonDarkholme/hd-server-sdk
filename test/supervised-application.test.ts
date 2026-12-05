@@ -9,8 +9,9 @@ import { test, before, after } from "node:test";
 import { createSupervisor } from "../adapters/supervisor.ts";
 import { createFetchHandler } from "../adapters/fetch.ts";
 import { nativeListener } from "./helpers/native-listener.ts";
+import { runtimeURL } from "./helpers/host.ts";
 
-const root = fileURLToPath(new URL("../../../", import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
 const hd = process.env.HD_SDK_TEST_HD ?? join(root, "target/debug/hd");
 const builds = new Map();
 let directory;
@@ -25,10 +26,7 @@ before(() => {
     const manifest = join(app, "hd.toml");
     writeFileSync(
       manifest,
-      readFileSync(manifest, "utf8").replace(
-        'path = "../../.."',
-        "path = " + JSON.stringify(join(root, "packages/server-sdk")),
-      ),
+      readFileSync(manifest, "utf8").replace('path = "../../.."', "path = " + JSON.stringify(root)),
     );
     const options = {
       cwd: app,
@@ -79,9 +77,6 @@ async function setup({
 } = {}) {
   const name = program.replaceAll("-", "_");
   const build = new URL(builds.get(program));
-  const bindingsURL = new URL(name + ".host.mjs", build).href;
-  const bindings = await import(bindingsURL),
-    source = bindings.interfaces.find((item) => !item.handle);
   const module = new WebAssembly.Module(readFileSync(new URL(name + ".wasm", build)));
   const events = [],
     waiting = [],
@@ -89,9 +84,7 @@ async function setup({
   const supervisor = createSupervisor({
     program: Object.freeze({
       module,
-      bindingsURL,
-      runtimeURL: new URL("../../../host/core.ts", import.meta.url).href,
-      packageRuntimeURL: new URL("../../../host/package-providers.ts", import.meta.url).href,
+      runtimeURL,
       applicationURL: new URL(
         cleanupClock
           ? "./fixtures/logical-cleanup-application.ts" + (cleanupClock.hold ? "?hold" : "")
@@ -99,7 +92,7 @@ async function setup({
         import.meta.url,
       ).href,
       ...(cleanupClock ? { testCleanupClock: cleanupClock.observation.buffer } : {}),
-      grants: Object.freeze({ [source.selectors[0]]: true, Http, Clock: true }),
+      grants: Object.freeze({ HttpServer: true, Http, Clock: true }),
     }),
     policy: Object.freeze({
       workers,

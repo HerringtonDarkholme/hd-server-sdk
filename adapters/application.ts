@@ -1,12 +1,18 @@
 import { createLeaseDispatcher } from "./dispatcher.ts";
 import { createHttpClient } from "./http.ts";
 import { createRequestConsole } from "./console.ts";
+import { createWireServer } from "./wire-server.ts";
 
 const ok = (value) => ({ ok: true, value });
-const expired = () => ({ ok: false, error: { tag: "Expired", fields: {} } });
 // An incoming server message shares std's host DTO with outgoing HTTP, but
 // carries no outbound transport policy. Complete that DTO at the one
 // application admission boundary before package-host encoding.
+const unavailable = () => ({
+  status: 503,
+  headers: [["Retry-After", "1"]],
+  body: new Uint8Array(),
+  url: "",
+});
 const incomingRequest = (request) => ({
   ...request,
   dns_servers: null,
@@ -18,21 +24,18 @@ const incomingRequest = (request) => ({
   body_read_timeout: null,
 });
 
-// Runtime and signature-generated bindings are explicit inputs. Packaging
-// supplies their public modules; the SDK never reads compiler cache internals.
+// The installed portable runtime is an explicit input. Packaging supplies
+// its public module; the SDK never reads compiler cache internals.
 // This boundary consumes/returns plain HD values, not platform Request/Response.
 export function createApplication({
   module,
-  bindings,
-  createCoreHost,
-  createPackageRuntime,
+  runtime,
   grants,
   sink,
   log = (record) => sink?.[record.stream]?.(record.text),
   onReady = () => {},
   onStopped = () => {},
 }) {
-  const sources = bindings.interfaces.filter((item) => !item.handle);
   const emitLog = (record) => {
     try {
       log(record);
@@ -40,15 +43,24 @@ export function createApplication({
       // Private observers do not own application lifetime.
     }
   };
-  const unassociated = (stream, text) =>
-    emitLog(Object.freeze({ version: 1, lease: null, stream, text }));
-  if (sources.length !== 1 || sources[0].identity.trait_path !== "server.HttpServer") {
-    throw new Error("the application must bind the SDK HttpServer capability");
+  const unassociated = (stream, text, bytes) =>
+    emitLog(
+      Object.freeze({
+        version: 1,
+        lease: null,
+        stream,
+        text,
+        ...(bytes ? { bytes: new Uint8Array(bytes) } : {}),
+      }),
+    );
+  if (!runtime || typeof runtime.pendingOperation !== "function") {
+    throw new Error("the application needs the installed portable runtime");
   }
-  if (!grants || !sources[0].selectors.some((name) => grants[name] === true)) {
-    throw new Error("the application must grant its HttpServer capability");
-  }
-  const source = sources[0];
+  if (
+    grants?.HttpServer !== true &&
+    !(Array.isArray(grants?.HttpServer) && grants.HttpServer.length)
+  )
+    throw new Error("the application must grant built-in HttpServer");
   const leases = new Map();
   const incoming = [];
   const acceptNotifications = new Set();
@@ -83,101 +95,38 @@ export function createApplication({
     lease.assertLive();
     return lease;
   };
-  const provider = {
-    accept(context) {
-      accepting = true;
-      let held;
-      return context.pending(
-        () => {
-          while (!held && incoming.length) {
-            const candidate = incoming.shift();
-            if (leases.has(candidate.id.sequence)) {
-              held = candidate;
-            }
-          }
-          return Boolean(held) || stopping;
-        },
-        () => ok(held ? { id: held.id, request: held.request } : null),
-        () => {
-          if (held && leases.has(held.id.sequence)) {
-            incoming.unshift(held);
-            notifyAccept();
-          }
-        },
-        undefined,
-        (notify) => {
-          acceptNotifications.add(notify);
-          if (incoming.length || stopping) {
-            notify();
-          }
-          return () => {
-            acceptNotifications.delete(notify);
-          };
-        },
-      );
-    },
-    respond(id, response) {
-      return lookup(id).respond(response) ? ok(undefined) : expired();
-    },
-    cancelled(id, context) {
-      return lookup(id).cancelled(context);
-    },
-    client(id, context) {
-      const lease = lookup(id);
-      const policy = context.http;
-      if (
-        !policy ||
-        typeof policy.coversHost !== "function" ||
-        typeof policy.isAsciiUrl !== "function" ||
-        typeof policy.writtenHost !== "function"
-      ) {
-        throw new Error("server Http requires the compiler HTTP policy service");
-      }
-      return createHttpClient(lease, {
-        grant: {
-          coversHost: (key, host, port) => key === "Http" && policy.coversHost(host, port),
-        },
-        isAsciiUrl: policy.isAsciiUrl,
-        writtenHost: policy.writtenHost,
-      });
-    },
-    clock(id) {
-      const lease = lookup(id);
-      return {
-        now() {
-          lease.assertLive();
-          return new Date().toISOString();
-        },
-        monotonic() {
-          lease.assertLive();
-          return BigInt(Math.floor(performance.now()));
-        },
-        sleep(duration, context) {
-          return lease.operation(context, (resolve) => {
-            const due = performance.now() + Number(duration);
-            let timer;
-            const arm = () => {
-              const left = due - performance.now();
-              if (left <= 0) {
-                resolve(undefined);
-              } else {
-                timer = setTimeout(arm, Math.min(left, 2147483647));
-              }
-            };
-            arm();
-            return () => clearTimeout(timer);
-          });
-        },
-      };
-    },
-    console(id, context) {
-      return createRequestConsole(lookup(id), { policy: context.console, write: emitLog });
-    },
-    finish(id, abandoned) {
-      const lease = lookup(id);
-      lease.finish(abandoned);
-      leases.delete(id.sequence);
-    },
+  let wire;
+  const accept = (context, incomingValue) => {
+    accepting = true;
+    let held;
+    return context.pending(
+      () => {
+        if (held && !leases.has(held.id.sequence)) held = undefined;
+        if (stopping) return true;
+        while (!held && incoming.length) {
+          const candidate = incoming.shift();
+          if (leases.has(candidate.id.sequence)) held = candidate;
+        }
+        return Boolean(held) || stopping;
+      },
+      () => {
+        if (stopping || !held || !leases.has(held.id.sequence)) return ok(null);
+        held.accepted = true;
+        return ok(incomingValue(held));
+      },
+      () => {
+        if (held && !stopping && !held.accepted && leases.has(held.id.sequence)) {
+          incoming.unshift(held);
+          notifyAccept();
+        }
+      },
+      undefined,
+      (notify) => {
+        acceptNotifications.add(notify);
+        if (incoming.length || stopping) notify();
+        return () => acceptNotifications.delete(notify);
+      },
+    );
   };
   function announceReady() {
     if (!accepting || ended || announcedReady) {
@@ -198,31 +147,52 @@ export function createApplication({
     driving = true;
     try {
       if (!driver) {
-        host = createCoreHost(
-          { out: (text) => unassociated("out", text), err: (text) => unassociated("err", text) },
+        host = runtime.createCoreHost(
+          {
+            out: (text) => unassociated("out", text),
+            err: (text) => unassociated("err", text),
+            write_bytes(number, data) {
+              if (data.length)
+                unassociated(number === 1 ? "out" : "err", new TextDecoder().decode(data), data);
+              return ok(undefined);
+            },
+          },
           {
             module,
             synchronous: true,
             grants,
-            createPackageRuntime,
-            packageBindings: (runtime) =>
-              bindings.bind(runtime, new Map([[source.module, provider]])),
+            readPackageContract: () => {
+              throw new Error("deployed applications cannot require package host traits");
+            },
           },
           {
-            providers: () => ({
-              traits: {
-                "hd:Http": {
-                  send() {
-                    throw new Error("server HTTP sends require a request lease");
+            providers: (context) => {
+              const { grant } = context;
+              wire = createWireServer({
+                runtime: { ...runtime, createHttpClient, createRequestConsole },
+                lookup,
+                accept,
+                grant,
+                log: emitLog,
+              });
+              return {
+                close: wire.close,
+                traits: {
+                  "hd:HttpServer": wire.provider,
+                  "hd:Console": wire.console(runtime.consoleProvider(context)),
+                  "hd:Http": {
+                    send() {
+                      throw new Error("server HTTP sends require a request lease");
+                    },
+                  },
+                  "hd:Clock": {
+                    sleep() {
+                      throw new Error("server sleeps require a request lease");
+                    },
                   },
                 },
-                "hd:Clock": {
-                  sleep() {
-                    throw new Error("server sleeps require a request lease");
-                  },
-                },
-              },
-            }),
+              };
+            },
           },
         );
         driver = host.createDriver(new WebAssembly.Instance(module, host.imports));
@@ -270,7 +240,21 @@ export function createApplication({
       if (stopping) {
         throw new Error("server admission is closed");
       }
-      const lease = dispatcher.open(incomingRequest(request));
+      if (leases.size >= (wire?.limits()?.concurrency ?? 8)) {
+        return {
+          response: unavailable(),
+          cancelled: null,
+          abandoned: false,
+        };
+      }
+      const source = dispatcher.open(incomingRequest(request));
+      const lease = {
+        ...source,
+        admitted: performance.now(),
+        accepted: false,
+        clientAddress: request.client_address ?? "",
+        release: () => leases.delete(source.id.sequence),
+      };
       leases.set(lease.id.sequence, lease);
       incoming.push(lease);
       notifyAccept();
@@ -285,7 +269,8 @@ export function createApplication({
         abort();
       }
       try {
-        return await lease.run();
+        const result = await lease.run();
+        return lease.failed ? { ...result, failed: true } : result;
       } finally {
         signal?.removeEventListener("abort", abort);
         leases.delete(lease.id.sequence);
@@ -293,6 +278,16 @@ export function createApplication({
     },
     stop() {
       stopping = true;
+      // cost: at most the negotiated concurrency (platform maximum eight).
+      // A polled accept may hold a lease without having delivered it yet.
+      for (const lease of leases.values()) {
+        if (!lease.accepted) {
+          lease.respond(unavailable());
+          lease.finish(false);
+          lease.release();
+        }
+      }
+      incoming.length = 0;
       notifyAccept();
       try {
         drive();

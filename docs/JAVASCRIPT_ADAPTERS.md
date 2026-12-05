@@ -6,11 +6,13 @@ pieces together. The [specification](../spec/server-sdk.md) holds the normative 
 
 ## Adapter Boundary
 
-`adapters/application.ts` exports `createApplication({ module, bindings,
-createCoreHost, grants, sink, log })`. The caller supplies the built Wasm module,
-its signature-generated `.host.mjs` exports, the public core host factory,
-an explicit capability map and an output sink or private log observer. No compiler-cache
-path is an SDK interface.
+`adapters/application.ts` exports `createApplication({ module, runtime,
+grants, sink, log })`. The caller supplies the built Wasm module and the
+installed portable core module (including `createCoreHost` and
+`pendingOperation`), explicit grants, and an output sink or private log
+observer. The adapter supplies `std.http.WireServer` through the built-in
+`hd:HttpServer` namespace. No compiler-cache path or `.host.mjs` companion
+is an SDK interface.
 
 `dispatch(request, signal)` takes the plain `std.http.Request` JavaScript
 value and resolves to `{ response, cancelled, abandoned }` after guest
@@ -43,8 +45,8 @@ non-success statuses and separate Set-Cookie values. Non-cookie headers
 may be combined by the platform according to RFC 9110 §5.3. The serving loop
 binds each request's source client and source clock around its handler and
 cleanup. Returned handles expire when the lease finishes;
-they cannot start a later request. The Node provider and Application adapter
-use the core runtime's narrow `context.http` policy view, so explicit denial
+they cannot start a later request. The Application adapter uses the
+portable runtime’s grant and URL-validation helpers, so explicit denial
 and host scopes are checked before native I/O and on every redirect.
 Admission limits and deployment packaging remain separate adapter layers.
 
@@ -53,8 +55,7 @@ Admission limits and deployment packaging remain separate adapter layers.
 `adapters/fetch.ts` exports `createFetchAdapter(options)` for one retained
 Application, or `createFetchHandler(application, options)` for an existing
 Application or Node supervisor. Both consume standard Fetch requests and
-return standard Fetch responses. Runtime and generated bindings remain
-explicit inputs.
+return standard Fetch responses. The runtime remains an explicit input.
 
 The mapper reserves at most eight requests, including body reading, with a
 one-MiB body limit and 64-KiB header limit on either side. A ninth request
@@ -71,7 +72,7 @@ limits remain independent; a blocked isolate needs an external supervisor.
 
 `adapters/supervisor.ts` exports `createSupervisor({ program, policy, event,
 log, exhausted })`. `program` supplies a compiled WebAssembly.Module, explicit
-runtime/bindings/Application module URLs, and resolved grants. Each worker
+runtime/Application module URLs, and resolved grants. Each worker
 retains its own application state and accepts one active request at a time.
 `createFetchHandler(supervisor)` keeps physical response ownership outside
 the interruptible worker.
@@ -99,7 +100,10 @@ handles. Handler and cleanup writes keep that lease's identity even when
 another request causes the guest turn. Console denial returns `NotGranted`
 before capture; a retained console rejects writes after its lease ends.
 
-`log(record)` receives `{ version: 1, lease, stream, text }`. The stream is
+`log(record)` receives `{ version: 1, lease, stream, text, bytes? }`. Raw-byte
+writes include `bytes: Uint8Array`, copied before delivery, beside a lossy
+UTF-8 `text` rendering. Text writes omit `bytes`; the record version stays 1.
+A request writer's flush joins the owner's queued writes. The stream is
 `out` or `err`; lease generation and sequence are decimal strings. Startup
 and unassociated runtime diagnostics in Application use `lease: null`. Without this
 observer, Application forwards text through its ordinary sink.
@@ -111,7 +115,6 @@ values are not awaited, and throwing does not own response or cleanup.
 The SDK adds no headers, bodies or environment values to metadata, and
 never copies private log text into generic HTTP errors.
 
-The development Node provider writes request-console JSON records to their
-corresponding standard streams; ambient CLI output keeps its ordinary Console
-format. This does not add an aggregate memory
-guarantee or select deployment budgets.
+Deployment entries write request-console JSON records to their corresponding
+platform log streams. Local `hd run` uses hd’s ordinary built-in Console and
+server; the SDK no longer owns a development Node provider.

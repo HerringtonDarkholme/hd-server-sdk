@@ -4,11 +4,7 @@ pub fn main!() -> Result[void, DeploymentError] $ Console + Deployment:
     receipt := vercel!(
         VercelOptions {
             name: "server-api",
-            artifacts: Artifacts {
-                wasm: "build/debug/server_api.wasm",
-                bindings: "build/debug/server_api.host.mjs",
-                output: ".vercel/output",
-            },
+            artifacts: Artifacts { wasm: "build/debug/server_api.wasm", output: ".vercel/output" },
             supervisor: SupervisorPolicy {
                 workers: 8,
                 startup_ms: 3000,

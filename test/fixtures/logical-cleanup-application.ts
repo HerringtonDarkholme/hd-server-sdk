@@ -4,64 +4,55 @@ import { createApplication as actualApplication } from "../../adapters/applicati
 const observation = new Int32Array(workerData.program.testCleanupClock);
 const hold = new URL(import.meta.url).searchParams.has("hold");
 
-// A test Clock preserves the 100ms logical cleanup request without reserving
-// half of the separate 200ms wall-clock watchdog for an OS scheduling race.
+// Accelerate only the std cleanup timer, retaining its requested duration.
+// This keeps the independent 200ms supervisor watchdog a wall-clock bound.
 export function createApplication(options) {
+  const runtime = options.runtime;
   return actualApplication({
     ...options,
-    bindings: {
-      ...options.bindings,
-      bind(runtime, providers) {
-        const wrapped = new Map();
-        for (const [module, provider] of providers) {
-          wrapped.set(module, {
-            ...provider,
-            clock(id) {
-              const actual = provider.clock(id);
-              let tick = 0n;
-              return {
-                ...actual,
-                monotonic() {
-                  actual.monotonic();
-                  return tick;
+    runtime: {
+      ...runtime,
+      createCoreHost(sink, env, layer) {
+        return runtime.createCoreHost(sink, env, {
+          ...layer,
+          providers(context) {
+            const platform = layer.providers(context),
+              wire = platform.traits["hd:HttpServer"];
+            const actualNow = wire["Clock.monotonic"],
+              actualSleep = wire["Clock.sleep"];
+            const ticks = new Map();
+            wire["Clock.monotonic"] = (id) => {
+              actualNow(id);
+              return ticks.get(id) ?? 0n;
+            };
+            wire["Clock.sleep"] = (id, duration) => {
+              const amount = BigInt(duration);
+              if (amount !== 100n) return actualSleep(id, duration);
+              Atomics.store(observation, 1, Number(amount));
+              Atomics.add(observation, 0, 1);
+              Atomics.notify(observation, 0);
+              if (hold)
+                return runtime.pendingOperation(
+                  () => false,
+                  () => undefined,
+                );
+              const wait = actualSleep(id, 0n);
+              return runtime.pendingOperation(
+                wait.poll,
+                () => {
+                  const value = wait.done();
+                  ticks.set(id, (ticks.get(id) ?? 0n) + amount);
+                  Atomics.add(observation, 2, 1);
+                  return value;
                 },
-                sleep(duration, context) {
-                  const amount = BigInt(duration);
-                  // The handler's 60s sleeps and SDK 20s request deadline stay
-                  // pending real operations; only the cleanup timer advances.
-                  if (amount === 60000n || amount === 20000n) {
-                    return actual.sleep(duration, context);
-                  }
-                  Atomics.store(observation, 1, Number(amount));
-                  Atomics.add(observation, 0, 1);
-                  Atomics.notify(observation, 0);
-                  if (hold) {
-                    return context.pending(
-                      () => false,
-                      () => undefined,
-                    );
-                  }
-                  return actual.sleep(0n, {
-                    ...context,
-                    pending(ready, done, ...callbacks) {
-                      return context.pending(
-                        ready,
-                        () => {
-                          const value = done();
-                          tick += amount;
-                          Atomics.add(observation, 2, 1);
-                          return value;
-                        },
-                        ...callbacks,
-                      );
-                    },
-                  });
-                },
-              };
-            },
-          });
-        }
-        return options.bindings.bind(runtime, wrapped);
+                wait.abort,
+                wait.finish,
+                wait.subscribe,
+              );
+            };
+            return platform;
+          },
+        });
       },
     },
   });

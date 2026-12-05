@@ -41,11 +41,13 @@ The library test uses std’s `ScriptedServer` with the same handler shape.
 The live test runs the actual sample through the built-in server:
 
 ```sh
-node --test test/*.test.ts
+HD_SDK_TEST_HD=/path/to/main/hd node --test --test-concurrency=1 test/*.test.ts
 ```
 
 `HD_SDK_TEST_HD` names a compiler built from hd-lang main. Released v0.0.8
 does not have `serve!`; this migration requires the next hd-lang release.
+Set `HD_SDK_TEST_HD_LANG` to a checkout of the same main revision for the
+portable-runtime source-parity maintenance check.
 This repository has no tracked CI workflow to alter. No test needs a public
 listener, external network service or deployment credentials.
 

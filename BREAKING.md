@@ -11,5 +11,12 @@
   Buffered reads of large bodies return `BodyError.TooLarge` to the handler.
   The built-in listener does not emit the old SDK’s lifecycle JSON logs.
 - Requires the next hd-lang release; v0.0.8 does not contain `serve!`.
-  Deployment adapter migration follows in the second PR; use the combined
-  migration before preparing Cloudflare or Vercel output.
+  Use both migration PRs before preparing Cloudflare or Vercel output.
+- `Artifacts` now takes only `wasm` and `output`. Std-only builds emit no
+  package-host binding companion. Remove `bindings` from deployment tasks.
+  `DeploymentReceipt` keeps the directory, runtime fingerprint and Wasm hash;
+  its obsolete binding hash is removed.
+- JavaScript `createApplication` now receives the installed `runtime` module
+  rather than generated bindings and separate core/package factories.
+  Supervisor programs need runtime and Application URLs, without bindings.
+  Retired SDK package-host contracts are refused by deployment preflight.

@@ -1,5 +1,6 @@
-use dep.server_sdk.server.{HttpServer, serve}
-use std.http.{Http, Request, Response, HttpError, Url}
+use std.url.Url
+use std.http.{HttpServer, serve}
+use std.http.{Http, Request, Response, HttpError}
 use std.ops.AsyncDisposable
 use std.task.block_on
 use std.time.{Clock, sleep, ms, s}
@@ -69,4 +70,5 @@ fn handle!(request: Request, state: &mut State) -> Response $ Http + Clock:
     Response::status(.Ok).set_text("${state.hits}")
 
 pub fn main!() -> void $ HttpServer + Http + Clock:
-    serve!(4, box(State { hits: 0 }), handle).expect("server")
+    state := box(State { hits: 0 })
+    serve!(fn!(request): handle!(request, state)).expect("server")

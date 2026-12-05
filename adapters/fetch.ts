@@ -400,6 +400,7 @@ export function createFetchHandler(
         if (!result || result.cancelled) {
           return errorResponse(500);
         }
+        if (result.failed === true) return Response.error();
         try {
           return platformResponse(result.response, request.method);
         } catch {

@@ -1,6 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { deploymentInputs, sha256 } from "./preflight.ts";
-import { fixedBindingsModule } from "./companion.ts";
+import { deploymentInputs } from "./preflight.ts";
 import { publishVercelNode } from "./output.ts";
 import { environmentNames } from "./cloudflare-entry.ts";
 import { entrySource, deployedCoreSource } from "./vercel-entry.ts";
@@ -58,11 +57,9 @@ export async function packageVercelNode(options) {
   }
   const input = await deploymentInputs(options);
   const names = environmentNames(input.grants, envBindings);
-  const binding = Buffer.from(fixedBindingsModule(input.contract, "runtime"));
   const files = new Map([
     ["index.js", Buffer.from(entrySource(names, policy))],
     ["app.wasm", input.wasm],
-    ["bindings.js", binding],
     ["grants.json", Buffer.from(JSON.stringify(input.grants, null, 2) + "\n")],
     ["package.json", Buffer.from(JSON.stringify({ private: true, type: "module" }) + "\n")],
     [
@@ -80,7 +77,6 @@ export async function packageVercelNode(options) {
         ) + "\n",
       ),
     ],
-    ["sdk/contract-bindings.js", await sdkJavaScript("packaging/contract-bindings.ts")],
     ["runtime/deployed-core.js", Buffer.from(deployedCoreSource)],
   ]);
   for (const [name, source] of Object.entries(input.runtime.files)) {
@@ -88,6 +84,7 @@ export async function packageVercelNode(options) {
   }
   for (const name of [
     "application.ts",
+    "wire-server.ts",
     "dispatcher.ts",
     "console.ts",
     "http.ts",
@@ -101,9 +98,6 @@ export async function packageVercelNode(options) {
   const receipt = {
     runtimeFingerprint: input.runtime.fingerprint,
     wasmSha256: input.wasmSha256,
-    bindingsSha256: sha256(binding),
-    sourceBindingsSha256: input.sourceBindingsSha256,
-    schemaFingerprint: input.schemaFingerprint,
   };
   files.set("deployment.json", Buffer.from(JSON.stringify(receipt, null, 2) + "\n"));
   const result = await publishVercelNode({

@@ -21,13 +21,10 @@ function validateProgram(program) {
   if (!(program.module instanceof WebAssembly.Module)) {
     throw new TypeError("compiled module required");
   }
-  for (const key of ["runtimeURL", "bindingsURL", "applicationURL"]) {
+  for (const key of ["runtimeURL", "applicationURL"]) {
     if (typeof program[key] !== "string") {
       throw new TypeError(`explicit ${key} required`);
     }
-  }
-  if (program.packageRuntimeURL !== undefined && typeof program.packageRuntimeURL !== "string") {
-    throw new TypeError("packageRuntimeURL must be a string");
   }
 }
 
@@ -72,7 +69,8 @@ function validLogMessage(slot, message) {
   if (
     record?.version !== 1 ||
     !["out", "err"].includes(record.stream) ||
-    typeof record.text !== "string"
+    typeof record.text !== "string" ||
+    ("bytes" in record && !(record.bytes instanceof Uint8Array))
   ) {
     return false;
   }
@@ -233,6 +231,7 @@ export function createSupervisor({
           version: 1,
           stream: record.stream,
           text: record.text,
+          ...(record.bytes ? { bytes: new Uint8Array(record.bytes) } : {}),
           lease: record.lease
             ? Object.freeze({
                 generation: record.lease.generation,
