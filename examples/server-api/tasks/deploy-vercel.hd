@@ -1,11 +1,4 @@
-use dep.server_sdk.deployment.{
-    Artifacts,
-    Deployment,
-    DeploymentError,
-    SupervisorPolicy,
-    VercelOptions,
-    vercel,
-}
+use dep.server_sdk.{Artifacts, Deployment, DeploymentError, SupervisorPolicy, VercelOptions, vercel}
 
 pub fn main!() -> Result[void, DeploymentError] $ Console + Deployment:
     receipt := vercel!(

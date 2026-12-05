@@ -5,15 +5,12 @@ start with the [README](../README.md).
 
 ## Implementation Overview
 
-An application owns its ordinary `main!`, one state object and a joined
-group of workers. `server.HttpServer` is an SDK-owned package capability;
-requests and responses use `std.http` values.
+Local applications use `std.http.serve!(handler)` and the built-in
+`HttpServer` capability. hd owns the worker loop, streaming, cancellation,
+request cleanup and Node/Wasmtime listeners. Shared state belongs to the
+application: capture a `box` in a handler closure or install a provider.
+The SDK retains `Deployment`, packaging and the JavaScript deployment adapters.
 
-The implementation supplies the typed source, joined workers, bounded
-request cleanup and a loopback Node listener. A request races its source
-cancellation signal against a handler wrapped by `apply!(timeout(20s, cleanup=100ms))`.
-The source supplies its cleanup clock, so `serve!` adds no ambient Clock row.
-Every accepted lease is released after response delivery or cleanup.
 The public JavaScript adapters supply retained synchronous turns,
 lease-owned outgoing I/O, admission deadlines, request logs and Node worker
 supervision. The SDK also prepares Cloudflare Worker output through an
@@ -24,7 +21,7 @@ functions. Hosted deployment acceptance remains unproven.
 
 Build `hd` from the [hd-lang](https://github.com/HerringtonDarkholme/hd-lang)
 repository (`cargo build -p hd_command --features wasmtime`), then run
-`hd run` from `examples/server-api`, granting the SDK trait in the
+`hd run` from `examples/server-api`, granting `HttpServer` in the
 application's manifest. The sample accepts a JSON object with a `message`
 string; malformed JSON returns 400. `POST /slow` suspends for 150 ms and
 demonstrates overlapping workers. `HD_SERVER_PORT` selects the loopback
@@ -39,14 +36,17 @@ hd test --engine node
 hd test --engine wasmtime
 ```
 
-The library tests bind an ordinary HD provider. The live Node check uses
-the actual sample and package-provider boundary:
+The local integration test runs the sample on both Node and Wasmtime.
+The library test uses std’s `ScriptedServer` with the same handler shape.
+The live test runs the actual sample through the built-in server:
 
 ```sh
 node --test test/*.test.ts
 ```
 
-`HD_SDK_TEST_HD` can name a different compiled CLI. No test needs a public
+`HD_SDK_TEST_HD` names a compiler built from hd-lang main. Released v0.0.8
+does not have `serve!`; this migration requires the next hd-lang release.
+This repository has no tracked CI workflow to alter. No test needs a public
 listener, external network service or deployment credentials.
 
 SDK adapters, providers, packaging tools and tests are plain `.ts` sources.

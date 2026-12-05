@@ -2,148 +2,46 @@
 
 Status: library specification draft.
 
-The `server_sdk` package supplies an ordinary library over package-declared
-host capabilities. Its `server` module owns the request-source interface;
-an application retains an ordinary `main!` and chooses its explicit state.
-These names are also re-exported from the package's root module.
+The SDK supplies deployment tasks and JavaScript platform adapters. Local
+serving is owned by [std.http](https://github.com/HerringtonDarkholme/hd-lang/blob/main/spec/std/http.md#serving).
+This migration requires the next hd-lang release; v0.0.8 lacks `serve!`.
 
 ## Request Values
 
-1. r[std-server-sdk.request-id] `RequestId` has public `generation: u64` and `sequence: u64` fields.
-2. r[std-server-sdk.incoming-wire] `Incoming` has public `id: RequestId` and `request: std.http_wire.WireRequest` fields.
-3. r[std-server-sdk.request-id-identity] Both fields identify a request lease within its source instance.
-4. r[std-server-sdk.response-wire] Host replies use `std.http_wire.WireResponse`, while application handlers return `std.http.Response`.
+Use the corresponding `std.http` types and conversions; the SDK defines
+no duplicate server messages or errors.
 
 ## Wire Messages And Conversion
 
-The SDK and its ordinary application sources exchange the public wire
-values below. Conversions use the public `std.http` message types.
-
-```hd
-use std.http.{Response, request_from_wire, response_to_wire}
-use std.http_wire.WireRequest
-
-pub fn main() -> void:
-    wire := WireRequest { method: .Get, url: "https://example.test/" }
-    request := request_from_wire(wire).expect("valid request URL")
-    response := Response::status(.Ok).set_bytes(request.url.path.to_utf8())
-    _ := response_to_wire(&response).expect("valid response with an unread body")
-```
-
-1. r[std-server-sdk.wire-identity] `std.http_wire.WireIdentity` has public `certificate_chain: string` and `private_key: string` fields.
-2. r[std-server-sdk.wire-request] `std.http_wire.WireRequest` has the public fields in the following table, with the listed defaults.
-
-| Field | Type | Default |
-| --- | --- | --- |
-| `method` | `std.http.Method` | required |
-| `url` | `string` | required |
-| `headers` | `List[(string, string)]` | `[]` |
-| `body` | `List[u8]` | `[]` |
-| `redirects` | `usize` | `0` |
-| `dns_servers` | `List[string]?` | `.None` |
-| `tls_roots` | `List[string]` | `[]` |
-| `tls_identity` | `WireIdentity?` | `.None` |
-| `connect_timeout` | `std.time.Duration?` | `.None` |
-| `tls_handshake_timeout` | `std.time.Duration?` | `.None` |
-| `response_header_timeout` | `std.time.Duration?` | `.None` |
-| `body_read_timeout` | `std.time.Duration?` | `.None` |
-
-3. r[std-server-sdk.wire-response] `std.http_wire.WireResponse` has the public fields in the following table, with the listed defaults.
-
-| Field | Type | Default |
-| --- | --- | --- |
-| `status` | `u16` | required |
-| `headers` | `List[(string, string)]` | `[]` |
-| `body` | `List[u8]` | `[]` |
-| `url` | `string` | `""` |
-
-The conversion functions are in `std.http`, with these signatures.
-
-| Function | Parameter | Result |
-| --- | --- | --- |
-| `request_from_wire` | `request: std.http_wire.WireRequest` | `Result[Request, HttpError]` |
-| `response_to_wire` | `response: &Response` | `Result[std.http_wire.WireResponse, HttpError]` |
-
-4. r[std-server-sdk.request-from-wire] `request_from_wire` parses the wire URL with `Url::parse` and preserves the method, header pairs, and body bytes.
-5. r[std-server-sdk.response-to-wire] `response_to_wire` validates headers before reading the shared body once, returning any header or body error.
-6. r[std-server-sdk.response-to-wire.values] A successful conversion preserves the status code, header pairs, and body bytes, with the response URL's text or `""` when absent.
-
-> **Why.** SDK packages use the same module visibility rules as applications.
-> Their conversions and the values they exchange are public APIs; a private
-> host-provider constructor is not needed to use them.
+Use the corresponding `std.http` types and conversions; the SDK defines
+no duplicate server messages or errors.
 
 ## Errors And Cancellation
 
-1. r[std-server-sdk.error] `ServerError` has variants `Closed`, `Expired`, and `Other(reason: string)`.
-2. r[std-server-sdk.error-display] Their display texts are `server closed`, `request lease expired`, and the supplied reason, respectively.
-3. r[std-server-sdk.cancel-reason] `CancelReason` has variants `Disconnected`, `Deadline`, and `Stopping`.
+Use the corresponding `std.http` types and conversions; the SDK defines
+no duplicate server messages or errors.
 
 ## Request Source
 
-1. r[std-server-sdk.host] The SDK declares the package-owned host capability trait `HttpServer`.
-2. r[std-server-sdk.accept-decl] Its `accept!(&mut self)` method returns `Result[Incoming?, ServerError]`.
-3. r[std-server-sdk.accept-end] A successful absent value ends that worker's admission loop.
-4. r[std-server-sdk.respond-wire-decl] Its `respond!(&mut self, id: RequestId, response: WireResponse)` method returns `Result[void, ServerError]`.
-5. r[std-server-sdk.cancelled-decl] Its `cancelled!(&mut self, id: RequestId)` method returns `CancelReason`.
-6. r[std-server-sdk.cancelled-wait] `cancelled!` waits until that request's source reports a cancellation reason.
-7. r[std-server-sdk.clock-decl] Its `clock(&mut self, id: RequestId)` method returns a lease-owned `*mut dyn std.time.Clock`.
-8. r[std-server-sdk.finish-decl] Its `finish(&mut self, id: RequestId, abandoned: bool)` method returns void.
-9. r[std-server-sdk.finish-lifetime] `finish` acknowledges that the worker has finished or abandoned cleanup and no longer needs the lease.
-10. r[std-server-sdk.finish-abandoned] Its `abandoned` argument reports whether cleanup was cut short.
-11. r[std-server-sdk.clock-expired] A source clock rejects operations after its lease is finished. Boundary failure: `host-contract`.
-12. r[std-server-sdk.client-decl] Its `client(&mut self, id: RequestId)` method returns a lease-owned `*mut dyn std.http.Http`.
-13. r[std-server-sdk.client-expired] A source client rejects operations after its lease is finished. Boundary failure: `host-contract`.
-14. r[std-server-sdk.console-decl] Its `console(&mut self, id: RequestId)` method returns a lease-owned `*mut dyn Console`.
-15. r[std-server-sdk.console-expired] A source console rejects writes after its lease is finished. Boundary failure: `host-contract`.
-
-> **Why.** The capability identifies request lifetimes without adding an
-> HTTP entry form or an HTTP name known to the compiler. A test can provide
-> it through an ordinary requirement binding.
+The SDK declares no `HttpServer` trait. Grant built-in `HttpServer = true`.
+Deployment adapters move to std’s `WireServer` in the deployment-adapter PR.
 
 ## Serving
 
-1. r[std-server-sdk.serve-decl] The SDK declares `serve![S, $R](workers: usize, state: *mut S, handler: fn!(Request, &mut S) -> Response $ R) -> Result[void, ServerError] $ R + HttpServer`.
-2. r[std-server-sdk.serve-width] The worker count is `workers`, or one when `workers` is zero.
-3. r[std-server-sdk.serve-lease-loop] Each worker repeatedly accepts one request and runs a job-local race between its handler and the source's cancellation signal.
-4. r[std-server-sdk.serve-state] Every handler receives the same explicit state reference.
-5. r[std-server-sdk.serve-join] `serve!` joins every worker before returning.
-6. r[std-server-sdk.serve-error] It returns the first worker error in worker order, or a successful void value when every worker succeeds.
-7. r[std-server-sdk.serve-row] Calls to the handler retain the handler's requirement row.
-
-> **Why.** Worker concurrency uses the existing task scheduler. State
-> mutations must leave the state valid before a suspending call; a mutable
-> reference does not provide exclusion across suspension.
+Use `std.http.serve!(handler)` with a one-request handler. Shared state is
+captured with `box` or supplied through an application provider; concurrency
+is configured with `HttpServer.with_limits(ServerLimits { ... })`.
 
 ### Message Conversion
 
-1. r[std-server-sdk.serve.public-messages] The serving loop converts incoming wire values to public requests before calling the application handler.
-2. r[std-server-sdk.serve.outgoing-wire] Before `respond!`, the loop validates the public response and reads its body once into wire bytes.
-3. r[std-server-sdk.serve.body-error] An already-used body or body preparation failure returns `ServerError.Other` before any host response call.
-4. r[std-server-sdk.serve.header-error] Invalid outgoing headers return `ServerError.Other` before any host response call.
-5. r[std-server-sdk.serve.conversion-release] Conversion failure preserves the existing lease cleanup and finish acknowledgement protocol.
+Use std’s `request_from_wire` and `response_to_wire` conversions.
 
 ## Request Cleanup
 
-1. r[std-server-sdk.lease-clock] The worker binds the source's request clock around the handler and its cleanup bound.
-2. r[std-server-sdk.lease-handler-timeout] The handler has a twenty-second fallback timeout.
-3. r[std-server-sdk.lease-timeout-response] A handler timeout produces status 504 with body `request timed out`.
-4. r[std-server-sdk.lease-reply] A completed handler's response returns with its original request ID.
-5. r[std-server-sdk.lease-cancel] A source cancellation cancels that handler without cancelling the worker group.
-6. r[std-server-sdk.lease-external-cancel] Cancelling the worker externally retains the same cleanup bound.
-7. r[std-server-sdk.lease-finish] Every accepted lease is finished once after response delivery or cancellation cleanup.
-8. r[std-server-sdk.lease-expired-response] An expired response lease does not end its worker's admission loop.
-9. r[std-server-sdk.lease-client] The worker binds the source's request client around the handler and its cleanup bound.
-10. r[std-server-sdk.lease-cleanup-budget] The SDK bounds cooperative cleanup to one hundred milliseconds from when cleanup begins.
-11. r[std-server-sdk.lease-cleanup-backstop] The host's cancellation watchdog expires two hundred milliseconds after cancellation is sent.
-12. r[std-server-sdk.lease-cleanup-escalation] If cleanup remains unacknowledged at that expiry, the host poisons or terminates the affected instance.
-13. r[std-server-sdk.lease-cleanup-acknowledged] Acknowledged cleanup cancels its host watchdog.
-14. r[std-server-sdk.lease-cleanup-platform] Platform CPU limits apply independently of the cleanup watchdog.
-15. r[std-server-sdk.lease-console] The worker binds the source's request console around the handler and its cleanup.
-
-> **Why.** The source's admission deadline can cancel earlier than the
-> handler's fallback timeout. The existing timeout combinator bounds
-> cleanup when the local cancellation race or an outer cancellation wins.
-> A CPU-bound handler or cleanup still needs platform interruption.
+Std owns deadline, cancellation, bounded cleanup and drain. `finish` takes
+`RequestEnd` (`Completed`, `Failed`, `Abandoned`), rather than an abandonment
+boolean. A large body reaches the handler; buffered reads return
+`BodyError.TooLarge`.
 
 ## JavaScript Lease Dispatcher
 

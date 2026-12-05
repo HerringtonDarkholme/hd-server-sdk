@@ -3,7 +3,11 @@
 Status: design record, 2026-10-24; direction decided (#806, #266).
 Remaining work is parked in [#1821](https://github.com/HerringtonDarkholme/hd-lang/issues/1821) (owner, 2026-11-13): hosted acceptance, slice 9 (the JSPI driver) and slice 10 (the queue and cron adapters).
 
-Implemented: readiness, joined SDK workers, synchronous host turns and lease-owned I/O. Fetch transport, admission, bounded cleanup, Node supervision and request-associated logs are also implemented. The installed SDK carries its portable runtime.
+The local server now uses `std.http.serve!` and built-in `HttpServer`; the
+SDK no longer declares a server trait or owns a Node listener. It needs the
+next hd-lang release. Deployment adapter migration is the second PR.
+
+Historical implementation evidence below: readiness, joined workers, synchronous host turns and lease-owned I/O. Fetch transport, admission, bounded cleanup, Node supervision and request-associated logs are also implemented. The installed SDK carries its portable runtime.
 
 Cloudflare task preparation, Wrangler dry runs and local workerd correctness probes are implemented on the current branch. The probes cover named Env, outgoing Http policy, Clock/Random, timeouts, cleanup and retained-state recovery. External cold wall latency and guest linear-memory observations are recorded below.
 
@@ -35,17 +39,19 @@ Package-declared host capabilities ([#51](https://github.com/HerringtonDarkholme
 ## Decided Design
 
 An application is an ordinary `main!`. There is no `handle!` entry, no manifest `kind`, and no HTTP-specific compiler convention; the entry rules are unchanged.
-`main!` creates one explicit state object and joins a fixed group of worker loops over it with `join!` or `map_join!`.
+`main!` creates application state and calls `std.http.serve!(handler)`.
+Std joins its workers; state is captured through a box or application provider.
 
-`HttpServer` is a capability trait owned by a server SDK package and delivered through package-declared host capabilities (#51).
-The SDK exchanges byte wire DTOs at its host boundary and converts them to the public `Request` and `Response` values from `std.http`.
+`HttpServer` is hd’s built-in server capability. The SDK’s deployment
+adapters implement std’s `WireServer` contract; std converts its wire values
+to public requests and responses.
 Routing is ordinary hd code over `Request`.
 
 One Wasm instance is retained per adapter. Each admitted request gets a lease: its ID, deadline, cancellation controller and the outgoing operations it owns.
 Packaging is SDK tasks such as `hd run deploy-cloudflare` and `hd run deploy-vercel`; hd's core gains no `hd build` flag and stays platform-neutral.
 
 ```text
-use dep.server_sdk.server.{HttpServer, serve}
+use std.http.{HttpServer, serve}
 use std.http.{Request, Response}
 
 struct Hits:
@@ -56,11 +62,11 @@ fn handle!(req: Request, hits: &mut Hits) -> Response:
     Response::status(.Ok).set_text("hit ${hits.n}")
 
 pub fn main!() -> void $ HttpServer:
-    let mut hits = Hits { n: 0 }
-    serve!(8, &mut hits, handle).expect("server")
+    hits := box(Hits { n: 0 })
+    serve!(fn!(request): handle!(request, hits)).expect("server")
 ```
 
-The [SDK](../../packages/server-sdk/README.md) owns `serve!` and `HttpServer`; [Server SDK](../../spec/std/server-sdk.md) specifies their public interfaces and the Cloudflare deployment boundary.
+[std.http](https://github.com/HerringtonDarkholme/hd-lang/blob/main/spec/std/http.md#serving) owns `serve!` and `HttpServer`. The [SDK](../README.md) keeps deployment tasks and platform adapters; [Server SDK](../spec/server-sdk.md) specifies that boundary.
 Rejected shapes, each for one reason: a registered hook convention adds a host-owned application runtime; a command per job loses warm state; a fresh instance per request repeats initialization; a single instance with a queue lets one slow upstream delay unrelated requests.
 
 ## Use Cases
@@ -194,7 +200,7 @@ Published limits recorded on 2026-10-23; Cloudflare Worker size rechecked on 202
 | --- | --- |
 | Cloudflare Workers | [64 MiB uncompressed bundle](https://developers.cloudflare.com/workers/platform/limits/#worker-size), 128 MB per isolate including Wasm, one-second startup; static precompiled Wasm import. |
 | Vercel Node | 250 MB uncompressed bundle, 4.5 MB request/response payload. The default Vercel target. |
-| Node (local) | The SDK's development listener and worker-supervision components. |
+| Node (local) | hd’s built-in listener; SDK supervision remains for deployment. |
 | wasmtime (`hd` CLI) | A program that needs a package `@host` capability is refused before it starts (#51); there is no wasmtime listener. |
 
 An ordinary bang call returns Pending from its poll function, so JavaScript awaits I/O outside Wasm without JSPI.
