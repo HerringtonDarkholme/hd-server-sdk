@@ -6,16 +6,15 @@ import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
-import { createCoreHost } from "../../../host/core.ts";
-import { createPackageRuntime } from "../../../host/package-providers.ts";
+import { runtime } from "./helpers/host.ts";
 import { createApplication } from "../adapters/application.ts";
 import { readProductionGrants } from "../packaging/grants.ts";
 
 // This module and its binding companion come from the real HD build. The
 // handler row is Http; main requires no ambient Clock for SDK deadlines.
-const root = fileURLToPath(new URL("../../../", import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
 const hd = process.env.HD_SDK_TEST_HD ?? resolve(root, "target/debug/hd");
-let directory, module, bindings, source;
+let directory, module;
 before(async () => {
   directory = mkdtempSync(join(root, ".cache-muse-sdk-client-"));
   const fixture = fileURLToPath(new URL("./fixtures/application-client/", import.meta.url));
@@ -24,10 +23,7 @@ before(async () => {
   const manifest = join(app, "hd.toml");
   writeFileSync(
     manifest,
-    readFileSync(manifest, "utf8").replace(
-      'path="../../.."',
-      `path=${JSON.stringify(join(root, "packages/server-sdk"))}`,
-    ),
+    readFileSync(manifest, "utf8").replace('path="../../.."', `path=${JSON.stringify(root)}`),
   );
   execFileSync(hd, ["build"], {
     cwd: app,
@@ -37,10 +33,6 @@ before(async () => {
   });
   const build = join(app, "build/debug");
   module = new WebAssembly.Module(readFileSync(join(build, "application_client_proposal.wasm")));
-  const binding = readdirSync(build).find((file) => file.endsWith(".host.mjs"));
-  assert.ok(binding, "the SDK emits public signature-generated bindings");
-  bindings = await import(pathToFileURL(join(build, binding)).href);
-  source = bindings.interfaces.find((item) => !item.handle);
 });
 after(() => {
   if (directory) {
@@ -67,57 +59,51 @@ async function setup(Http, handler, grants) {
     ambientClock = 0;
   const app = createApplication({
     module,
-    createPackageRuntime,
-    bindings: {
-      ...bindings,
-      bind(runtime, providers) {
-        const server = providers.get(source.module);
-        const client = server.client;
-        // Retain the returned native object only to test its public expiry
-        // behavior after the actual compiled guest releases the lease.
-        server.client = (...args) => {
-          const value = client(...args);
-          clients.push(value);
-          return value;
-        };
-        return bindings.bind(runtime, providers);
+    runtime: {
+      ...runtime,
+      createCoreHost(sink, env, layer) {
+        const providers = layer.providers;
+        const host = runtime.createCoreHost(sink, env, {
+          ...layer,
+          providers(...args) {
+            const result = providers(...args);
+            const server = result.traits["hd:HttpServer"],
+              actual = server.client;
+            server.client = (id) => {
+              const handle = actual(id);
+              clients.push({ send: (request) => server["Http.send"](handle, request) });
+              return handle;
+            };
+            assert.throws(
+              () => result.traits["hd:Http"].send(),
+              /server HTTP sends require a request lease/,
+            );
+            assert.throws(
+              () => result.traits["hd:Clock"].sleep(),
+              /server sleeps require a request lease/,
+            );
+            for (const [key, method, count] of [
+              ["hd:Http", "send", () => ambientHttp++],
+              ["hd:Clock", "sleep", () => ambientClock++],
+            ]) {
+              const guarded = result.traits[key][method];
+              result.traits[key][method] = (...values) => {
+                count();
+                return guarded(...values);
+              };
+            }
+            return result;
+          },
+        });
+        return new Proxy(host, {
+          get(target, key) {
+            assert.notEqual(key, "grant", "clients consume only the public context policy");
+            return Reflect.get(target, key);
+          },
+        });
       },
     },
-    createCoreHost(sink, env, layer) {
-      const providers = layer.providers;
-      const host = createCoreHost(sink, env, {
-        ...layer,
-        providers(...args) {
-          const result = providers(...args);
-          assert.throws(
-            () => result.traits["hd:Http"].send(),
-            /server HTTP sends require a request lease/,
-          );
-          assert.throws(
-            () => result.traits["hd:Clock"].sleep(),
-            /server sleeps require a request lease/,
-          );
-          for (const [key, method, count] of [
-            ["hd:Http", "send", () => ambientHttp++],
-            ["hd:Clock", "sleep", () => ambientClock++],
-          ]) {
-            const guarded = result.traits[key][method];
-            result.traits[key][method] = (...values) => {
-              count();
-              return guarded(...values);
-            };
-          }
-          return result;
-        },
-      });
-      return new Proxy(host, {
-        get(target, key) {
-          assert.notEqual(key, "grant", "clients consume only the public context policy");
-          return Reflect.get(target, key);
-        },
-      });
-    },
-    grants: grants ?? { [source.selectors[0]]: true, Http },
+    grants: grants ?? { HttpServer: true, Http },
     sink: { out() {}, err: (text) => errors.push(text) },
   });
   return {
@@ -155,7 +141,8 @@ test(
         result.response.headers.filter(([key]) => key === "set-cookie").map(([, value]) => value),
         ["one=1; Path=/", "two=2; Path=/"],
       );
-      assert.equal(result.response.url, state.url + "/binary");
+      // Server replies carry status, headers and body; the client-only final
+      // upstream URL is not part of an HTTP server response.
       assert.equal(result.cancelled, null);
       assert.equal(result.abandoned, false);
       state.check();
@@ -336,7 +323,8 @@ test(
     const original = readFileSync(manifest, "utf8");
     const productionManifest = original.replaceAll("\r\n", "\n");
     const initialGrants = await readProductionGrants(rootDirectory);
-    const selector = source.selectors.find((path) => initialGrants[path] === true);
+    const selector = "HttpServer";
+    assert.equal(initialGrants[selector], true);
     assert.ok(selector, "the root explicitly grants one declared source path");
     try {
       for (const [production, development, status] of [
@@ -373,17 +361,12 @@ test(
       }
       writeFileSync(
         manifest,
-        productionManifest.replace(
-          `${JSON.stringify(selector)}=true`,
-          `${JSON.stringify(selector)}=false`,
-        ) + `\n[dev-capabilities]\n${JSON.stringify(selector)}=true\n`,
+        productionManifest.replace(`${selector}=true`, `${selector}=false`) +
+          `\n[dev-capabilities]\n${JSON.stringify(selector)}=true\n`,
       );
       const grants = await readProductionGrants(rootDirectory);
       assert.equal(grants[selector], false);
-      assert.throws(
-        () => createApplication({ module, bindings, createCoreHost, createPackageRuntime, grants }),
-        /grant/,
-      );
+      assert.throws(() => createApplication({ module, runtime, grants }), /grant/);
     } finally {
       writeFileSync(manifest, original);
     }

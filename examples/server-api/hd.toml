@@ -1,9 +1,9 @@
 [package]
 name = "server_api"
 [dependencies]
-server_sdk = { path = "../../packages/server-sdk" }
+server_sdk = { path = "../.." }
 [capabilities]
-"dep.server_sdk.server.HttpServer" = true
+HttpServer = true
 Console = true
 Clock = true
 

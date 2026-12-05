@@ -3,7 +3,12 @@
 Status: design record, 2026-10-24; direction decided (#806, #266).
 Remaining work is parked in [#1821](https://github.com/HerringtonDarkholme/hd-lang/issues/1821) (owner, 2026-11-13): hosted acceptance, slice 9 (the JSPI driver) and slice 10 (the queue and cron adapters).
 
-Implemented: readiness, joined SDK workers, synchronous host turns and lease-owned I/O. Fetch transport, admission, bounded cleanup, Node supervision and request-associated logs are also implemented. The installed SDK carries its portable runtime.
+The local server now uses `std.http.serve!` and built-in `HttpServer`; the
+SDK no longer declares a server trait or owns a Node listener. It needs the
+next hd-lang release. Deployment adapters now implement `WireServer`; the two migration PRs
+remain subject to owner merge.
+
+Historical implementation evidence below: readiness, joined workers, synchronous host turns and lease-owned I/O. Fetch transport, admission, bounded cleanup, Node supervision and request-associated logs are also implemented. The installed SDK carries its portable runtime.
 
 Cloudflare task preparation, Wrangler dry runs and local workerd correctness probes are implemented on the current branch. The probes cover named Env, outgoing Http policy, Clock/Random, timeouts, cleanup and retained-state recovery. External cold wall latency and guest linear-memory observations are recorded below.
 
@@ -35,17 +40,19 @@ Package-declared host capabilities ([#51](https://github.com/HerringtonDarkholme
 ## Decided Design
 
 An application is an ordinary `main!`. There is no `handle!` entry, no manifest `kind`, and no HTTP-specific compiler convention; the entry rules are unchanged.
-`main!` creates one explicit state object and joins a fixed group of worker loops over it with `join!` or `map_join!`.
+`main!` creates application state and calls `std.http.serve!(handler)`.
+Std joins its workers; state is captured through a box or application provider.
 
-`HttpServer` is a capability trait owned by a server SDK package and delivered through package-declared host capabilities (#51).
-The SDK exchanges byte wire DTOs at its host boundary and converts them to the public `Request` and `Response` values from `std.http`.
+`HttpServer` is hd’s built-in server capability. The SDK’s deployment
+adapters implement std’s `WireServer` contract; std converts its wire values
+to public requests and responses.
 Routing is ordinary hd code over `Request`.
 
 One Wasm instance is retained per adapter. Each admitted request gets a lease: its ID, deadline, cancellation controller and the outgoing operations it owns.
 Packaging is SDK tasks such as `hd run deploy-cloudflare` and `hd run deploy-vercel`; hd's core gains no `hd build` flag and stays platform-neutral.
 
 ```text
-use dep.server_sdk.server.{HttpServer, serve}
+use std.http.{HttpServer, serve}
 use std.http.{Request, Response}
 
 struct Hits:
@@ -56,11 +63,11 @@ fn handle!(req: Request, hits: &mut Hits) -> Response:
     Response::status(.Ok).set_text("hit ${hits.n}")
 
 pub fn main!() -> void $ HttpServer:
-    let mut hits = Hits { n: 0 }
-    serve!(8, &mut hits, handle).expect("server")
+    hits := box(Hits { n: 0 })
+    serve!(fn!(request): handle!(request, hits)).expect("server")
 ```
 
-The [SDK](../../packages/server-sdk/README.md) owns `serve!` and `HttpServer`; [Server SDK](../../spec/std/server-sdk.md) specifies their public interfaces and the Cloudflare deployment boundary.
+[std.http](https://github.com/HerringtonDarkholme/hd-lang/blob/main/spec/std/http.md#serving) owns `serve!` and `HttpServer`. The [SDK](../README.md) keeps deployment tasks and platform adapters; [Server SDK](../spec/server-sdk.md) specifies that boundary.
 Rejected shapes, each for one reason: a registered hook convention adds a host-owned application runtime; a command per job loses warm state; a fresh instance per request repeats initialization; a single instance with a queue lets one slow upstream delay unrelated requests.
 
 ## Use Cases
@@ -75,7 +82,7 @@ Rejected shapes, each for one reason: a registered hook convention adds a host-o
 | U6: background worker | A worker starts with the application, shares the named state, reports failure, stops with the application. |
 | U7: queue and cron consumers | Commit then acknowledge; retry, rejection and duplicate delivery; scheduled ticks with an overlap policy. |
 
-Out of scope: WebSockets, streaming bodies, durable objects, TLS termination and platform storage bindings. Each needs its own design.
+Out of scope: WebSockets, durable objects, TLS termination and new platform storage bindings. Std provides body pipes; deployment Fetch mapping still bounds complete bodies to one MiB.
 
 ## What Works Today
 
@@ -194,8 +201,8 @@ Published limits recorded on 2026-10-23; Cloudflare Worker size rechecked on 202
 | --- | --- |
 | Cloudflare Workers | [64 MiB uncompressed bundle](https://developers.cloudflare.com/workers/platform/limits/#worker-size), 128 MB per isolate including Wasm, one-second startup; static precompiled Wasm import. |
 | Vercel Node | 250 MB uncompressed bundle, 4.5 MB request/response payload. The default Vercel target. |
-| Node (local) | The SDK's development listener and worker-supervision components. |
-| wasmtime (`hd` CLI) | A program that needs a package `@host` capability is refused before it starts (#51); there is no wasmtime listener. |
+| Node (local) | hd’s built-in listener; SDK supervision remains for deployment. |
+| wasmtime (`hd` CLI) | Local std serving uses the built-in Wasmtime listener; SDK Deployment tasks use Node package-host providers. |
 
 An ordinary bang call returns Pending from its poll function, so JavaScript awaits I/O outside Wasm without JSPI.
 `block_on` over real JavaScript I/O is different: waiting on the same thread prevents the Promise from completing.
@@ -208,15 +215,15 @@ workerd rejects `fetch(..., {redirect: "error"})`, so the provider implements hd
 ```mermaid
 flowchart LR
     Platform[Platform request] --> Adapter[SDK adapter: admission, limits, lease]
-    Adapter --> Cap[HttpServer host capability]
-    Cap --> Workers[main! worker loops]
+    Adapter --> Cap[WireServer host contract]
+    Cap --> Workers[std.http serve worker loops]
     Workers --> Handler[Handler + state object]
     Handler --> Cap
     Cap --> Adapter
     Adapter --> Platform
 ```
 
-The adapter admits a request, reads its body within the limits, creates a lease and hands the request to the `HttpServer` capability.
+The adapter admits a request, reads its body within the limits, creates a lease and hands the request through `WireServer` to std’s `HttpServer` adapter.
 A worker loop takes it, runs the handler and returns the `Response`; the adapter copies it out, closes the lease's operations and timers, and answers the platform.
 Requests cross the host boundary as structured values copied out of the exchange buffer; no reference, suspension or host object crosses.
 Cancellation, deadlines and cleanup use the existing root protocol (`poll`, `wake`, `cancel`, `abandon`) per lease.
@@ -225,15 +232,24 @@ Compiled modules may be cached and reused; mutable instances never are. Secret v
 
 ## Packaging And Deployment
 
-The implemented Cloudflare task takes the built Wasm and its generated binding companion through the SDK's `deployment` module. It emits the platform wrapper, captured Wasm, rebuilt SDK bindings, portable host graph, production grants and Wrangler configuration. The [Server SDK specification](../../spec/std/server-sdk.md#cloudflare-deployment) defines this boundary.
+The Cloudflare task takes built Wasm through the SDK’s `deployment`
+module. It emits the platform wrapper, captured Wasm, portable host graph,
+production grants and Wrangler configuration. The
+[Server SDK specification](../spec/server-sdk.md#cloudflare-deployment)
+defines this boundary. There is no package binding companion.
 
 An ordinary `hd run deploy-cloudflare` task uses the installed SDK's package-declared Deployment provider. Task execution requires its own capability consent; application deployment uses only the selected root's production grants. Artifact paths resolve from the task's root package. A task never uploads, asks for credentials, or overwrites unrelated platform files.
 
-Preparation captures the artifact bytes once, checks source consent and nominal SDK identity, and validates their package-host contract against SDK-owned ABI data. The binding companion's data header must match the Wasm; its JavaScript body is neither evaluated nor shipped. SDK-owned code rebuilds the bindings. Schema and runtime fingerprints record compatibility and provenance, rather than authenticating arbitrary compiler output.
+Preparation captures the Wasm once, requires built-in server consent,
+and validates the driver exports and supported import members against the
+installed portable runtime. Retired package-host contracts are refused;
+adjacent JavaScript is neither read nor shipped. The runtime fingerprint
+records compiler-owned codecs and provenance, without authenticating
+arbitrary compiler output.
 
 Cloudflare output uses immutable payload generations and an atomically replaced regular `wrangler.json` selector. Previous generations remain available to old readers. Preparation validates SDK-owned paths and preserves unrelated root files and platform caches. The SDK lock coordinates SDK writers; other writers must not edit reserved paths concurrently.
 
-The SDK ships the source-hashed portable runtime and expected server ABI data with its provider. No compiler checkout, compiler-cache path, new build flag or policy-bearing build companion is required. Wrangler dry runs and local workerd requests validate this branch's Cloudflare output. The Vercel Node task uses the same safe artifact validation path. Hosted acceptance remains unproven.
+The SDK ships the source-hashed portable runtime and compiler-owned server ABI codecs with its provider. No compiler checkout, compiler-cache path, new build flag or policy-bearing build companion is required. Wrangler dry runs and local workerd requests validate this branch's Cloudflare output. The Vercel Node task uses the same safe artifact validation path. Hosted acceptance remains unproven.
 
 The ordinary `deploy-vercel` task emits Build Output version 3 for the Node runtime through the same Deployment capability. Its explicit supervisor policy selects one to eight retained worker instances; state belongs to each worker. Unavailable capacity returns 503 immediately, including while workers start. Request deadlines remain twenty seconds, with the existing cleanup and watchdog bounds.
 
@@ -359,5 +375,5 @@ Vercel Edge was retired because [standalone Edge Functions are deprecated](https
 
 ## Open Approvals
 
-The owner delegated implementation choices inside #266 and decided deploy-time production grants. The [Server SDK specification](../../spec/std/server-sdk.md) records the implemented SDK boundaries. Any behavior requiring a language change remains separate work.
+The owner delegated implementation choices inside #266 and decided deploy-time production grants. The [Server SDK specification](../spec/server-sdk.md) records the implemented SDK boundaries. Any behavior requiring a language change remains separate work.
 Local VM, Wrangler dry runs and workerd requests do not replace deployed acceptance tests. Cloudflare local policy, timeout, recovery, external cold wall latency and guest-memory probes are recorded above. Hosted use cases, platform CPU startup and aggregate isolate memory remain unproven.

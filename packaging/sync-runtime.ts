@@ -2,12 +2,22 @@
 import { readFile, mkdir, open, rename, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { readHostSources } from "../../../scripts/host-emission.ts";
+import { readTypeScriptJavaScript } from "./typescript-emission.ts";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
 import { digest, graphFingerprint, runtimeSources } from "./runtime-model.ts";
 
-const root = new URL("../../../", import.meta.url);
+if (!process.argv[2]) throw new Error("usage: sync-runtime.ts HD-LANG-CHECKOUT");
+const root = pathToFileURL(resolve(process.argv[2]) + "/");
 const target = new URL("../runtime/runtime-sources.json", import.meta.url);
-const sources = await readHostSources(fileURLToPath(root), runtimeSources);
+const sources = {};
+// cost: one read and type erasure per explicitly maintained runtime source.
+// Installed deployment never consults the compiler checkout.
+for (const [name, source] of Object.entries(runtimeSources)) {
+  sources[name] = source.endsWith(".ts")
+    ? String(await readTypeScriptJavaScript(new URL(source, root), source))
+    : await readFile(new URL(source, root), "utf8");
+}
 const files = {};
 for (const [name, text] of Object.entries(sources)) {
   files[name] = { source: text, sha256: digest(text) };
@@ -20,6 +30,7 @@ if (!version) {
 const baseRevision = execFileSync("git", ["rev-parse", "HEAD"], {
   cwd: fileURLToPath(root),
   encoding: "utf8",
+  timeout: 10000,
 }).trim();
 const packageHostABI = Number(version[1]);
 const snapshot = {

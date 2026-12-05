@@ -1,6 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { deploymentInputs, sha256 } from "./preflight.ts";
-import { fixedBindingsModule } from "./companion.ts";
+import { deploymentInputs } from "./preflight.ts";
 import { publishCloudflare } from "./output.ts";
 import { environmentNames, entrySource } from "./cloudflare-entry.ts";
 import { readTypeScriptJavaScript } from "./typescript-emission.ts";
@@ -35,26 +34,27 @@ export async function packageCloudflare(options) {
   }
   const input = await deploymentInputs(options);
   const names = environmentNames(input.grants, envBindings);
-  const binding = Buffer.from(fixedBindingsModule(input.contract, "runtime"));
   const files = new Map([
     ["entry.js", Buffer.from(entrySource(names))],
     ["app.wasm", input.wasm],
-    ["bindings.js", binding],
     ["grants.json", Buffer.from(JSON.stringify(input.grants, null, 2) + "\n")],
-    ["sdk/contract-bindings.js", await sdkJavaScript("packaging/contract-bindings.ts")],
   ]);
   for (const [name, source] of Object.entries(input.runtime.files)) {
     files.set("runtime/" + name, Buffer.from(source));
   }
-  for (const name of ["application.ts", "dispatcher.ts", "console.ts", "http.ts", "fetch.ts"]) {
+  for (const name of [
+    "application.ts",
+    "wire-server.ts",
+    "dispatcher.ts",
+    "console.ts",
+    "http.ts",
+    "fetch.ts",
+  ]) {
     files.set("sdk/" + name.replace(/\.ts$/, ".js"), await sdkJavaScript("adapters/" + name));
   }
   const receipt = {
     runtimeFingerprint: input.runtime.fingerprint,
     wasmSha256: input.wasmSha256,
-    bindingsSha256: sha256(binding),
-    sourceBindingsSha256: input.sourceBindingsSha256,
-    schemaFingerprint: input.schemaFingerprint,
   };
   files.set("deployment.json", Buffer.from(JSON.stringify(receipt, null, 2) + "\n"));
   const result = await publishCloudflare({

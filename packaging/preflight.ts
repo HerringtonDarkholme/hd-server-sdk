@@ -5,10 +5,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readProductionGrants } from "./grants.ts";
 import { readPortableRuntime } from "./portable-runtime.ts";
-import { checkCompanionPairing } from "./companion.ts";
-import { contractBindings } from "./contract-bindings.ts";
-import { readServerSchema } from "./schema-asset.ts";
-import { validateServerContract } from "./server-schema.ts";
 
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const bad = (message) => new Error("SDK deployment: " + message);
@@ -20,33 +16,29 @@ const portable = new Set([
   "hd:Random",
   "hd:Env",
   "hd:Http",
+  "hd:HttpServer",
 ]);
 
 // Only the installed SDK's checked source archive is loaded as JavaScript.
-// Artifact JavaScript is never imported. The private temporary graph is removed
-// after loading; the parser's imports and closures remain ordinary live ESM.
-async function contractReader(snapshot) {
-  const directory = await mkdtemp(join(tmpdir(), "hd-sdk-contract-"));
+// Deployment never evaluates application JavaScript or instantiates its Wasm.
+async function runtimeReader(snapshot) {
+  const directory = await mkdtemp(join(tmpdir(), "hd-sdk-preflight-"));
   try {
     await mkdir(join(directory, "gen"));
     for (const [name, source] of Object.entries(snapshot.files)) {
       await writeFile(join(directory, name), source, { encoding: "utf8", flag: "wx" });
     }
-    const [providers, core] = await Promise.all([
-      import(pathToFileURL(join(directory, "package-providers.js")).href),
+    const [core, abi] = await Promise.all([
       import(pathToFileURL(join(directory, "core.js")).href),
+      import(pathToFileURL(join(directory, "gen/abi.js")).href),
     ]);
-    return {
-      readPackageContract: providers.readPackageContract,
-      createPackageRuntime: providers.createPackageRuntime,
-      createCoreHost: core.createCoreHost,
-    };
+    return { core, methods: abi.METHODS };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
 
-function packageContract(module, runtime, schema) {
+function validateModule(module, grants) {
   const exports = new Map(WebAssembly.Module.exports(module).map(({ name, kind }) => [name, kind]));
   if (
     !["hd.init", "hd.poll", "hd.wake"].every((name) => exports.get(name) === "function") ||
@@ -54,130 +46,74 @@ function packageContract(module, runtime, schema) {
   ) {
     throw bad("module lacks the SDK's synchronous driver exports");
   }
-  const sections = WebAssembly.Module.customSections(module, "hd.capabilities");
-  if (
-    sections.length !== 1 ||
-    sections[0].byteLength < 4 ||
-    new DataView(sections[0]).getUint32(0, true) !== runtime.packageHostABI ||
-    schema.packageHostABI !== runtime.packageHostABI
-  ) {
-    throw bad("module and SDK package-host ABI do not match");
+  if (WebAssembly.Module.customSections(module, "hd.capabilities").length) {
+    throw bad("deployed applications use built-in HttpServer, not package host contracts");
   }
-  return new Uint8Array(sections[0]);
-}
-
-function validateModules(module, interfaces, grants) {
-  const modules = new Set(interfaces.map((i) => i.module));
-  for (const item of WebAssembly.Module.imports(module)) {
-    if (!portable.has(item.module) && !modules.has(item.module)) {
+  const imports = WebAssembly.Module.imports(module);
+  if (!imports.some((item) => item.module === "hd:HttpServer"))
+    throw bad("application must use built-in HttpServer");
+  for (const item of imports) {
+    if (!portable.has(item.module))
       throw bad("unsupported deployed capability module " + item.module);
-    }
     if (["hd:Clock", "hd:Random"].includes(item.module) && grants[item.module.slice(3)] === false) {
       throw bad("required primitive capability is explicitly denied: " + item.module.slice(3));
     }
   }
 }
 
-function validateHostImports(module, host) {
-  for (const item of WebAssembly.Module.imports(module)) {
-    const namespace = host.imports[item.module];
-    if (
-      item.kind !== "function" ||
-      !namespace ||
-      !Object.hasOwn(namespace, item.name) ||
-      typeof namespace[item.name] !== "function"
-    ) {
-      throw bad("unsupported deployed import member " + item.module + "." + item.name);
-    }
-  }
-}
-export async function deploymentInputs({
-  rootDirectory,
-  wasmPath,
-  bindingsPath,
-  expectedSDKIdentity,
-  signal,
-}) {
+export async function deploymentInputs({ rootDirectory, wasmPath, signal }) {
   signal?.throwIfAborted();
   const grants = await readProductionGrants(rootDirectory);
-  const [wasmInput, sidecarInput, runtime, schema] = await Promise.all([
-    readFile(wasmPath),
-    readFile(bindingsPath),
-    readPortableRuntime(),
-    readServerSchema(),
-  ]);
-  const wasm = Uint8Array.from(wasmInput),
-    sidecar = Uint8Array.from(sidecarInput);
+  if (
+    grants.HttpServer !== true &&
+    !(Array.isArray(grants.HttpServer) && grants.HttpServer.length)
+  ) {
+    throw bad("root production policy refuses built-in HttpServer");
+  }
+  const [wasmInput, runtime] = await Promise.all([readFile(wasmPath), readPortableRuntime()]);
+  const wasm = Uint8Array.from(wasmInput);
   let module;
   try {
     module = new WebAssembly.Module(wasm);
   } catch {
     throw bad("input is not a valid Wasm module");
   }
-  const contract = packageContract(module, runtime, schema);
-  const { readPackageContract, createPackageRuntime, createCoreHost } =
-    await contractReader(runtime);
-  const interfaces = readPackageContract(contract);
-  const source = validateServerContract(interfaces, expectedSDKIdentity, schema.schema);
-  if (
-    !source.selectors.some((name) => grants[name] === true) ||
-    source.selectors.some((name) => grants[name] === false)
-  ) {
-    throw bad("root production policy refuses the SDK HttpServer");
-  }
-  checkCompanionPairing(sidecar, contract);
-  validateModules(module, interfaces, grants);
-  const bindings = contractBindings(contract, readPackageContract);
-  const implementation = Object.fromEntries(
-    source.methods.map((item) => [
-      item.member,
-      () => {
-        throw bad("preflight must not invoke an application provider");
-      },
-    ]),
-  );
-  const host = createCoreHost(
+  validateModule(module, grants);
+  const { core, methods } = await runtimeReader(runtime);
+  const refuse = () => {
+    throw bad("preflight must not invoke an application provider");
+  };
+  const host = core.createCoreHost(
     { out() {}, err() {} },
-    {
-      module,
-      grants,
-      createPackageRuntime,
-      packageBindings: (runtime) =>
-        bindings.bind(runtime, new Map([[source.module, implementation]])),
-    },
+    { module, grants },
     {
       providers: () => ({
         traits: {
-          "hd:Env": {
-            get() {
-              return null;
-            },
-            names() {
-              return [];
-            },
-          },
-          "hd:Http": {
-            send() {
-              throw bad("preflight must not perform outgoing HTTP");
-            },
-          },
+          "hd:HttpServer": Object.fromEntries(
+            Object.keys(methods["hd:HttpServer"]).map((name) => [name, refuse]),
+          ),
+          "hd:Http": { send: refuse },
+          "hd:Env": { get: () => null, names: () => [], vars: () => [] },
         },
       }),
     },
   );
   try {
-    validateHostImports(module, host);
+    // cost: one visit per physical import; no guest code or provider executes.
+    for (const item of WebAssembly.Module.imports(module)) {
+      const namespace = host.imports[item.module];
+      if (
+        item.kind !== "function" ||
+        !namespace ||
+        !Object.hasOwn(namespace, item.name) ||
+        typeof namespace[item.name] !== "function"
+      ) {
+        throw bad("unsupported deployed import member " + item.module + "." + item.name);
+      }
+    }
   } finally {
     host.close();
   }
   signal?.throwIfAborted();
-  return {
-    grants,
-    wasm,
-    contract,
-    runtime,
-    schemaFingerprint: schema.fingerprint,
-    sourceBindingsSha256: sha256(sidecar),
-    wasmSha256: sha256(wasm),
-  };
+  return { grants, wasm, runtime, wasmSha256: sha256(wasm) };
 }

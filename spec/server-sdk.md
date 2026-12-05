@@ -2,148 +2,33 @@
 
 Status: library specification draft.
 
-The `server_sdk` package supplies an ordinary library over package-declared
-host capabilities. Its `server` module owns the request-source interface;
-an application retains an ordinary `main!` and chooses its explicit state.
-These names are also re-exported from the package's root module.
+The SDK supplies deployment tasks and JavaScript platform adapters. Local
+serving is owned by [std.http](https://github.com/HerringtonDarkholme/hd-lang/blob/main/spec/std/http.md#serving).
+This migration requires hd-lang v0.0.9 or newer.
 
 ## Request Values
 
-1. r[std-server-sdk.request-id] `RequestId` has public `generation: u64` and `sequence: u64` fields.
-2. r[std-server-sdk.incoming-wire] `Incoming` has public `id: RequestId` and `request: std.http_wire.WireRequest` fields.
-3. r[std-server-sdk.request-id-identity] Both fields identify a request lease within its source instance.
-4. r[std-server-sdk.response-wire] Host replies use `std.http_wire.WireResponse`, while application handlers return `std.http.Response`.
-
-## Wire Messages And Conversion
-
-The SDK and its ordinary application sources exchange the public wire
-values below. Conversions use the public `std.http` message types.
-
-```hd
-use std.http.{Response, request_from_wire, response_to_wire}
-use std.http_wire.WireRequest
-
-pub fn main() -> void:
-    wire := WireRequest { method: .Get, url: "https://example.test/" }
-    request := request_from_wire(wire).expect("valid request URL")
-    response := Response::status(.Ok).set_bytes(request.url.path.to_utf8())
-    _ := response_to_wire(&response).expect("valid response with an unread body")
-```
-
-1. r[std-server-sdk.wire-identity] `std.http_wire.WireIdentity` has public `certificate_chain: string` and `private_key: string` fields.
-2. r[std-server-sdk.wire-request] `std.http_wire.WireRequest` has the public fields in the following table, with the listed defaults.
-
-| Field | Type | Default |
-| --- | --- | --- |
-| `method` | `std.http.Method` | required |
-| `url` | `string` | required |
-| `headers` | `List[(string, string)]` | `[]` |
-| `body` | `List[u8]` | `[]` |
-| `redirects` | `usize` | `0` |
-| `dns_servers` | `List[string]?` | `.None` |
-| `tls_roots` | `List[string]` | `[]` |
-| `tls_identity` | `WireIdentity?` | `.None` |
-| `connect_timeout` | `std.time.Duration?` | `.None` |
-| `tls_handshake_timeout` | `std.time.Duration?` | `.None` |
-| `response_header_timeout` | `std.time.Duration?` | `.None` |
-| `body_read_timeout` | `std.time.Duration?` | `.None` |
-
-3. r[std-server-sdk.wire-response] `std.http_wire.WireResponse` has the public fields in the following table, with the listed defaults.
-
-| Field | Type | Default |
-| --- | --- | --- |
-| `status` | `u16` | required |
-| `headers` | `List[(string, string)]` | `[]` |
-| `body` | `List[u8]` | `[]` |
-| `url` | `string` | `""` |
-
-The conversion functions are in `std.http`, with these signatures.
-
-| Function | Parameter | Result |
-| --- | --- | --- |
-| `request_from_wire` | `request: std.http_wire.WireRequest` | `Result[Request, HttpError]` |
-| `response_to_wire` | `response: &Response` | `Result[std.http_wire.WireResponse, HttpError]` |
-
-4. r[std-server-sdk.request-from-wire] `request_from_wire` parses the wire URL with `Url::parse` and preserves the method, header pairs, and body bytes.
-5. r[std-server-sdk.response-to-wire] `response_to_wire` validates headers before reading the shared body once, returning any header or body error.
-6. r[std-server-sdk.response-to-wire.values] A successful conversion preserves the status code, header pairs, and body bytes, with the response URL's text or `""` when absent.
-
-> **Why.** SDK packages use the same module visibility rules as applications.
-> Their conversions and the values they exchange are public APIs; a private
-> host-provider constructor is not needed to use them.
-
-## Errors And Cancellation
-
-1. r[std-server-sdk.error] `ServerError` has variants `Closed`, `Expired`, and `Other(reason: string)`.
-2. r[std-server-sdk.error-display] Their display texts are `server closed`, `request lease expired`, and the supplied reason, respectively.
-3. r[std-server-sdk.cancel-reason] `CancelReason` has variants `Disconnected`, `Deadline`, and `Stopping`.
+The SDK uses `std.http`'s request, response and error types and its
+`request_from_wire` and `response_to_wire` conversions. It defines no
+duplicate server messages or errors.
 
 ## Request Source
 
-1. r[std-server-sdk.host] The SDK declares the package-owned host capability trait `HttpServer`.
-2. r[std-server-sdk.accept-decl] Its `accept!(&mut self)` method returns `Result[Incoming?, ServerError]`.
-3. r[std-server-sdk.accept-end] A successful absent value ends that worker's admission loop.
-4. r[std-server-sdk.respond-wire-decl] Its `respond!(&mut self, id: RequestId, response: WireResponse)` method returns `Result[void, ServerError]`.
-5. r[std-server-sdk.cancelled-decl] Its `cancelled!(&mut self, id: RequestId)` method returns `CancelReason`.
-6. r[std-server-sdk.cancelled-wait] `cancelled!` waits until that request's source reports a cancellation reason.
-7. r[std-server-sdk.clock-decl] Its `clock(&mut self, id: RequestId)` method returns a lease-owned `*mut dyn std.time.Clock`.
-8. r[std-server-sdk.finish-decl] Its `finish(&mut self, id: RequestId, abandoned: bool)` method returns void.
-9. r[std-server-sdk.finish-lifetime] `finish` acknowledges that the worker has finished or abandoned cleanup and no longer needs the lease.
-10. r[std-server-sdk.finish-abandoned] Its `abandoned` argument reports whether cleanup was cut short.
-11. r[std-server-sdk.clock-expired] A source clock rejects operations after its lease is finished. Boundary failure: `host-contract`.
-12. r[std-server-sdk.client-decl] Its `client(&mut self, id: RequestId)` method returns a lease-owned `*mut dyn std.http.Http`.
-13. r[std-server-sdk.client-expired] A source client rejects operations after its lease is finished. Boundary failure: `host-contract`.
-14. r[std-server-sdk.console-decl] Its `console(&mut self, id: RequestId)` method returns a lease-owned `*mut dyn Console`.
-15. r[std-server-sdk.console-expired] A source console rejects writes after its lease is finished. Boundary failure: `host-contract`.
-
-> **Why.** The capability identifies request lifetimes without adding an
-> HTTP entry form or an HTTP name known to the compiler. A test can provide
-> it through an ordinary requirement binding.
+The SDK declares no `HttpServer` trait. Grant built-in `HttpServer = true`.
+Deployment adapters implement std’s `WireServer` over retained application leases.
 
 ## Serving
 
-1. r[std-server-sdk.serve-decl] The SDK declares `serve![S, $R](workers: usize, state: *mut S, handler: fn!(Request, &mut S) -> Response $ R) -> Result[void, ServerError] $ R + HttpServer`.
-2. r[std-server-sdk.serve-width] The worker count is `workers`, or one when `workers` is zero.
-3. r[std-server-sdk.serve-lease-loop] Each worker repeatedly accepts one request and runs a job-local race between its handler and the source's cancellation signal.
-4. r[std-server-sdk.serve-state] Every handler receives the same explicit state reference.
-5. r[std-server-sdk.serve-join] `serve!` joins every worker before returning.
-6. r[std-server-sdk.serve-error] It returns the first worker error in worker order, or a successful void value when every worker succeeds.
-7. r[std-server-sdk.serve-row] Calls to the handler retain the handler's requirement row.
-
-> **Why.** Worker concurrency uses the existing task scheduler. State
-> mutations must leave the state valid before a suspending call; a mutable
-> reference does not provide exclusion across suspension.
-
-### Message Conversion
-
-1. r[std-server-sdk.serve.public-messages] The serving loop converts incoming wire values to public requests before calling the application handler.
-2. r[std-server-sdk.serve.outgoing-wire] Before `respond!`, the loop validates the public response and reads its body once into wire bytes.
-3. r[std-server-sdk.serve.body-error] An already-used body or body preparation failure returns `ServerError.Other` before any host response call.
-4. r[std-server-sdk.serve.header-error] Invalid outgoing headers return `ServerError.Other` before any host response call.
-5. r[std-server-sdk.serve.conversion-release] Conversion failure preserves the existing lease cleanup and finish acknowledgement protocol.
+Use `std.http.serve!(handler)` with a one-request handler. Shared state is
+captured with `box` or supplied through an application provider; concurrency
+is configured with `HttpServer.with_limits(ServerLimits { ... })`.
 
 ## Request Cleanup
 
-1. r[std-server-sdk.lease-clock] The worker binds the source's request clock around the handler and its cleanup bound.
-2. r[std-server-sdk.lease-handler-timeout] The handler has a twenty-second fallback timeout.
-3. r[std-server-sdk.lease-timeout-response] A handler timeout produces status 504 with body `request timed out`.
-4. r[std-server-sdk.lease-reply] A completed handler's response returns with its original request ID.
-5. r[std-server-sdk.lease-cancel] A source cancellation cancels that handler without cancelling the worker group.
-6. r[std-server-sdk.lease-external-cancel] Cancelling the worker externally retains the same cleanup bound.
-7. r[std-server-sdk.lease-finish] Every accepted lease is finished once after response delivery or cancellation cleanup.
-8. r[std-server-sdk.lease-expired-response] An expired response lease does not end its worker's admission loop.
-9. r[std-server-sdk.lease-client] The worker binds the source's request client around the handler and its cleanup bound.
-10. r[std-server-sdk.lease-cleanup-budget] The SDK bounds cooperative cleanup to one hundred milliseconds from when cleanup begins.
-11. r[std-server-sdk.lease-cleanup-backstop] The host's cancellation watchdog expires two hundred milliseconds after cancellation is sent.
-12. r[std-server-sdk.lease-cleanup-escalation] If cleanup remains unacknowledged at that expiry, the host poisons or terminates the affected instance.
-13. r[std-server-sdk.lease-cleanup-acknowledged] Acknowledged cleanup cancels its host watchdog.
-14. r[std-server-sdk.lease-cleanup-platform] Platform CPU limits apply independently of the cleanup watchdog.
-15. r[std-server-sdk.lease-console] The worker binds the source's request console around the handler and its cleanup.
-
-> **Why.** The source's admission deadline can cancel earlier than the
-> handler's fallback timeout. The existing timeout combinator bounds
-> cleanup when the local cancellation race or an outer cancellation wins.
-> A CPU-bound handler or cleanup still needs platform interruption.
+Std owns deadline, cancellation, bounded cleanup and drain. `finish` takes
+`RequestEnd` (`Completed`, `Failed`, `Abandoned`), rather than an abandonment
+boolean. A large body reaches the handler; buffered reads return
+`BodyError.TooLarge`.
 
 ## JavaScript Lease Dispatcher
 
@@ -171,21 +56,22 @@ the retained guest shares synchronous driver turns.
 ## JavaScript Application Adapter
 
 `adapters/application.ts` connects the dispatcher to an ordinary compiled
-SDK application through public runtime and generated binding modules.
+application through the portable runtime and std’s `WireServer` contract.
 
-1. r[std-server-sdk.application.inputs-with-logs] `createApplication` takes a Wasm module, generated bindings, `createCoreHost`, explicit grants, and an output sink or private log observer.
-2. r[std-server-sdk.application.source] The adapter requires exactly one root package capability named `server.HttpServer` with an explicitly granted selector.
+1. r[std-server-sdk.application.inputs-with-logs] `createApplication` takes a Wasm module, the portable runtime module, explicit grants, and an output sink or private log observer.
+2. r[std-server-sdk.application.source] The adapter provides built-in `WireServer` and requires production `HttpServer` consent.
 3. r[std-server-sdk.application.driver] The adapter drives its retained instance through serialized synchronous `createDriver().step()` turns.
 4. r[std-server-sdk.application.values] `dispatch(request, signal)` accepts an HD request value and returns response, cancellation, and cleanup-abandonment values.
 5. r[std-server-sdk.application.signal-reason] Aborting the supplied signal preserves `Deadline` and `Stopping` reasons and maps every other reason to lease-local `Disconnected` cancellation.
 6. r[std-server-sdk.application.clock] The source clock queues timer creation and disposal in its request's owning coroutine.
-7. r[std-server-sdk.application.stop] `stop()` closes admission and ends idle workers while admitted requests finish.
+7. r[std-server-sdk.application.stop] `stop()` closes admission, answers requests not yet delivered to `accept!` with 503, and lets accepted requests finish.
 8. r[std-server-sdk.application.fail] `fail(error)` poisons the instance and closes its core host.
-9. r[std-server-sdk.application.client-policy] Source clients use the owning core runtime's Http policy service.
+9. r[std-server-sdk.application.client-policy] Source clients use the owning portable runtime’s Http grant and URL-validation helpers.
 10. r[std-server-sdk.application.http-guard] An ambient Http send fails instead of substituting a client without a request lease. Boundary failure: `host-contract`.
 11. r[std-server-sdk.application.start] `start()` eagerly drives the retained application's startup.
 12. r[std-server-sdk.application.ready] The optional `onReady` callback runs once after a completed driver turn parks on request acceptance.
 13. r[std-server-sdk.application.stopped] The optional `onStopped` callback runs after stopped main completion closes the core host.
+14. r[std-server-sdk.application.admission] Below negotiated concurrency, requests wait FIFO for `accept!`; capacity rejects them with 503 and `Retry-After: 1`.
 
 > **Note.** This adapter exchanges plain values. Platform HTTP mapping,
 > admission limits, supervision and deployment
@@ -198,7 +84,7 @@ The embedding caller chooses the private log destination.
 
 1. r[std-server-sdk.log.console-policy] SDK request consoles use their owning core runtime's Console authority.
 2. r[std-server-sdk.log.denied] A denied write returns `ConsoleError.NotGranted` for `stdout` or `stderr` without capturing a record.
-3. r[std-server-sdk.log.capture] A permitted Console call completes when it captures its immutable text record.
+3. r[std-server-sdk.log.capture] A permitted Console call completes when it captures its record and copies any supplied bytes.
 4. r[std-server-sdk.log.owner] A captured request record is delivered in that request's owning coroutine.
 5. r[std-server-sdk.log.record] An application record has `version: 1`, `stream` of `out` or `err`, `text`, and a `lease` identity.
 6. r[std-server-sdk.log.identity] A request record's lease contains decimal-string `generation` and `sequence` fields captured from its request ID.
@@ -211,9 +97,11 @@ The embedding caller chooses the private log destination.
 13. r[std-server-sdk.log.supervisor] The supervisor delivers application records through its separate `log(record)` observer.
 14. r[std-server-sdk.log.supervisor-unassociated] An unassociated supervised record has `request: null`.
 15. r[std-server-sdk.log.supervisor-stale] The supervisor ignores log messages from stale worker generations or mismatched active request identities.
-16. r[std-server-sdk.log.node] The development Node provider emits each captured record as one JSON line on its corresponding standard stream.
+16. r[std-server-sdk.log.node] Local `hd run` uses hd's built-in Console; deployment entries emit records as JSON on their corresponding platform streams.
 17. r[std-server-sdk.log.worker] A supervised record adds `worker: { slot, generation }` identifying its worker.
 18. r[std-server-sdk.log.physical-request] A lease-associated supervised record adds `request` containing its physical request ID.
+19. r[std-server-sdk.log.bytes] Raw writes include a copied `bytes: Uint8Array` beside lossy UTF-8 `text`, retaining record version 1.
+20. r[std-server-sdk.log.flush] A request writer's flush joins its owner's previously queued writes.
 
 > **Why.** Another request may cause a shared guest turn, so the current
 > JavaScript turn cannot identify the owner of application output.
@@ -329,8 +217,8 @@ explicit public inputs; packaging supplies them independently.
 > reader gives every platform adapter the same production entries.
 
 The SDK JavaScript conformance inputs are in
-[deployment-grants.json](../../packages/server-sdk/test/fixtures/deployment-grants.json);
-its maintained [test runner](../../packages/server-sdk/test/grants.test.ts)
+[deployment-grants.json](../test/fixtures/deployment-grants.json);
+its maintained [test runner](../test/grants.test.ts)
 also checks root selection, fresh reads, invalid UTF-8 and the SDK task bridge.
 
 ## Portable Runtime Packaging
@@ -346,7 +234,7 @@ also checks root selection, fresh reads, invalid UTF-8 and the SDK task bridge.
 > need while the compiler's build output stays platform-neutral and policy-free.
 > Each platform task owns its final bundle and build validation.
 
-The maintained [runtime conformance controls](../../packages/server-sdk/test/runtime.test.ts)
+The maintained [runtime conformance controls](../test/runtime.test.ts)
 check invalid snapshots, source fidelity, output ownership and a compiled
 application running from a relocated SDK after source and provider removal.
 
@@ -354,14 +242,14 @@ application running from a relocated SDK after source and provider removal.
 
 The SDK's `deployment` module prepares a Cloudflare Worker from built
 application artifacts. The sample's ordinary
-[deployment task](../../examples/server-api/tasks/deploy-cloudflare.hd)
+[deployment task](../examples/server-api/tasks/deploy-cloudflare.hd)
 uses this API through its package-declared provider.
 
 ### Deployment API
 
-1. r[std-server-sdk.cloudflare.artifacts] `Artifacts` has public string fields `wasm`, `bindings`, and `output`.
+1. r[std-server-sdk.cloudflare.artifacts] `Artifacts` has public string fields `wasm` and `output`.
 2. r[std-server-sdk.cloudflare.options] `CloudflareOptions` has public fields `name: string`, `artifacts: Artifacts`, `compatibility_date: string`, and `env_bindings: List[string] = []`.
-3. r[std-server-sdk.cloudflare.receipt] `DeploymentReceipt` has public string fields `directory`, `runtime_fingerprint`, `wasm_sha256`, and `bindings_sha256`.
+3. r[std-server-sdk.cloudflare.receipt] `DeploymentReceipt` has public string fields `directory`, `runtime_fingerprint`, and `wasm_sha256`.
 4. r[std-server-sdk.cloudflare.error] `DeploymentError` has the variant `Failed(message: string)`.
 5. r[std-server-sdk.cloudflare.error-display] That variant's display text is its supplied message.
 6. r[std-server-sdk.cloudflare.host] `Deployment` is an SDK-owned package host capability trait.
@@ -378,25 +266,21 @@ uses this API through its package-declared provider.
 ### Artifact And Policy Validation
 
 1. r[std-server-sdk.cloudflare.production] Preparation uses the shared [deployment-grant reader](#deployment-grants) for the selected root package.
-2. r[std-server-sdk.cloudflare.nominal-source] The contract must have exactly one source interface: `server.HttpServer` from the Deployment provider's validated nominal SDK package and version.
-3. r[std-server-sdk.cloudflare.source-consent] At least one selector naming that source must have explicit production consent `true`.
-4. r[std-server-sdk.cloudflare.source-veto] Any selector naming that source with production value `false` rejects preparation.
-5. r[std-server-sdk.cloudflare.capture] Preparation captures the input Wasm and binding companion once and uses those captured bytes throughout validation and emission.
+2. r[std-server-sdk.cloudflare.builtin-source] The module must import built-in `hd:HttpServer` and contain no package-host capability section.
+3. r[std-server-sdk.cloudflare.source-consent] Production `HttpServer` must be `true` or a nonempty scope list; the deployment platform owns ingress addresses.
+4. r[std-server-sdk.cloudflare.source-veto] A false or absent production `HttpServer` rejects preparation, independently of any SDK package selector.
+5. r[std-server-sdk.cloudflare.capture] Preparation captures the input Wasm once and uses those bytes throughout validation and emission.
 6. r[std-server-sdk.cloudflare.driver] The module must export functions `hd.init`, `hd.poll`, `hd.wake`, and memory `hd.x`.
-7. r[std-server-sdk.cloudflare.contract-abi] The module must contain exactly one `hd.capabilities` section whose package-host ABI matches the installed SDK runtime and expected schema.
-8. r[std-server-sdk.cloudflare.schema] Preparation validates every used package interface and method, including returned handles, against the installed SDK's expected server ABI schema.
-9. r[std-server-sdk.cloudflare.module-identity] Compiler-generated module identifiers do not affect nominal identity or value-shape validation.
-10. r[std-server-sdk.cloudflare.companion] The binding companion's generated data header must contain the same ABI version and contract bytes as the captured Wasm.
-11. r[std-server-sdk.cloudflare.binding-code] Preparation neither evaluates nor ships the supplied companion's JavaScript body.
-12. r[std-server-sdk.cloudflare.rebuilt-bindings] Deployed bindings are rebuilt by SDK-owned code from the validated contract data.
-13. r[std-server-sdk.cloudflare.import-members] Every module import must name a supported function member of the portable runtime or the validated SDK package contract.
-14. r[std-server-sdk.cloudflare.preflight-effects] Import validation must not instantiate the application or invoke application providers and outgoing I/O.
-15. r[std-server-sdk.cloudflare.clock-random-denial] A required primitive Clock or Random import with an explicit production denial rejects preparation.
-16. r[std-server-sdk.cloudflare.env-names] `env_bindings` must contain distinct names matching `[A-Za-z_][A-Za-z0-9_]*` and covered by the production Env grant.
-17. r[std-server-sdk.cloudflare.env-values] The Worker exposes only selected string-valued platform bindings through Env, checking the production grant on access.
-18. r[std-server-sdk.cloudflare.env-capture] Worker startup captures selected binding values from its first request's platform environment.
-19. r[std-server-sdk.cloudflare.env-private] Preparation records binding names without reading or embedding their runtime values.
-20. r[std-server-sdk.cloudflare.receipt-values] The receipt identifies the output directory, portable runtime fingerprint, captured Wasm SHA-256, and emitted binding-module SHA-256.
+7. r[std-server-sdk.cloudflare.builtin-abi] The portable runtime’s compiler-generated ABI codecs define the server boundary; the SDK ships no duplicate server schema.
+8. r[std-server-sdk.cloudflare.no-companion] Preparation neither reads nor ships adjacent JavaScript or a generated package binding companion.
+9. r[std-server-sdk.cloudflare.import-members] Every module import must name a supported function member of the installed portable runtime.
+10. r[std-server-sdk.cloudflare.preflight-effects] Import validation must not instantiate the application or invoke application providers and outgoing I/O.
+11. r[std-server-sdk.cloudflare.clock-random-denial] A required primitive Clock or Random import with an explicit production denial rejects preparation.
+12. r[std-server-sdk.cloudflare.env-names] `env_bindings` must contain distinct names matching `[A-Za-z_][A-Za-z0-9_]*` and covered by the production Env grant.
+13. r[std-server-sdk.cloudflare.env-values] The Worker exposes only selected string-valued platform bindings through Env, checking the production grant on access.
+14. r[std-server-sdk.cloudflare.env-capture] Worker startup captures selected binding values from its first request's platform environment.
+15. r[std-server-sdk.cloudflare.env-private] Preparation records binding names without reading or embedding their runtime values.
+16. r[std-server-sdk.cloudflare.receipt-values] The receipt identifies the output directory, portable runtime fingerprint, and captured Wasm SHA-256.
 
 | Portable primitive namespace | Availability |
 | --- | --- |
@@ -405,14 +289,14 @@ uses this API through its package-declared provider.
 | `hd:Clock`, `hd:Random` | Core policy, with explicit denials enforced. |
 | `hd:Env` | Selected string bindings and production Env policy. |
 | `hd:Http` | Platform Fetch transport and production destination policy. |
+| `hd:HttpServer` | The SDK’s `WireServer` adapter over request-owned leases. |
 
-> **Note.** The expected schema and fingerprints record ABI compatibility
-> and provenance. They do not authenticate a compiler or recover nominal
-> hd value types erased by the boundary ABI.
+> **Note.** The runtime fingerprint records exact host code and provenance.
+> Supported-import validation does not authenticate arbitrary compiler output.
 
 ### Output Publication
 
-1. r[std-server-sdk.cloudflare.payload] Prepared output includes a static Wasm import, SDK-built bindings, the portable runtime, Fetch adapters, production grants, provenance, and Wrangler configuration.
+1. r[std-server-sdk.cloudflare.payload] Prepared output includes a static Wasm import, the portable runtime, Fetch adapters, production grants, provenance, and Wrangler configuration.
 2. r[std-server-sdk.cloudflare.output-owned] Preparation refuses an existing output directory without the SDK's Cloudflare ownership record.
 3. r[std-server-sdk.cloudflare.output-unchanged] Preparation refuses modified SDK generations or an externally changed Wrangler selector.
 4. r[std-server-sdk.cloudflare.output-generation] Each complete payload occupies an immutable generation directory.
@@ -428,18 +312,17 @@ uses this API through its package-declared provider.
 > The SDK owns reserved output paths, rather than replacing a nonempty
 > directory containing files managed by other tools.
 
-The maintained [deployment controls](../../packages/server-sdk/test/deployment.test.ts)
+The maintained [deployment controls](../test/deployment.test.ts)
 exercise ordinary tasks, artifact validation, production policy and relocated
-output. [Output controls](../../packages/server-sdk/test/output.test.ts)
-cover ownership and publication; [binding controls](../../packages/server-sdk/test/contract-bindings.test.ts)
-and [schema controls](../../packages/server-sdk/test/server-schema.test.ts)
-cover companion pairing, value codecs and the SDK's expected ABI data.
+output. [Output controls](../test/output.test.ts)
+cover ownership and publication; the portable-runtime controls cover the
+compiler-owned codecs, snapshot integrity and relocated execution.
 
 ## Vercel Node Deployment
 
 The SDK's `deployment` module prepares a supervised Node function in Vercel
 Build Output format. The sample's ordinary
-[deployment task](../../examples/server-api/tasks/deploy-vercel.hd)
+[deployment task](../examples/server-api/tasks/deploy-vercel.hd)
 uses the existing Deployment capability.
 
 ### Vercel API
@@ -473,19 +356,19 @@ uses the existing Deployment capability.
 
 1. r[std-server-sdk.vercel.root] The Vercel provider resolves relative artifact and output paths from the invoking task's root package directory.
 2. r[std-server-sdk.vercel.production] Vercel preparation reads only that root's production grants through the shared [deployment-grant reader](#deployment-grants).
-3. r[std-server-sdk.vercel.nominal-source] The Vercel contract must have exactly one source interface, matching the Deployment provider's validated SDK package, version and `server.HttpServer` identity.
-4. r[std-server-sdk.vercel.source-consent] The Vercel source requires explicit production consent `true`.
-5. r[std-server-sdk.vercel.source-veto] Any production selector for that source with value `false` rejects Vercel preparation.
-6. r[std-server-sdk.vercel.captured-artifacts] Vercel validation and emission use one captured copy of each input Wasm and binding companion.
-7. r[std-server-sdk.vercel.shared-preflight] Vercel applies Cloudflare's driver-export, package-host ABI, expected-schema, companion-header, and supported-import validation requirements.
-8. r[std-server-sdk.vercel.data-bindings] Vercel rebuilds SDK-owned bindings from validated contract data without evaluating or shipping the companion's JavaScript body.
+3. r[std-server-sdk.vercel.builtin-source] Vercel requires the built-in server boundary and refuses package-host capability sections.
+4. r[std-server-sdk.vercel.source-consent] The application requires production `HttpServer` set to `true` or a nonempty scope list.
+5. r[std-server-sdk.vercel.source-veto] False or absent built-in consent rejects preparation independently of any SDK package selector.
+6. r[std-server-sdk.vercel.captured-artifacts] Vercel validation and emission use one captured copy of the input Wasm.
+7. r[std-server-sdk.vercel.shared-preflight] Vercel applies Cloudflare’s driver-export, supported-import and portable-runtime validation requirements.
+8. r[std-server-sdk.vercel.no-companion] Vercel neither reads nor ships adjacent JavaScript or a package binding companion.
 9. r[std-server-sdk.vercel.preflight-effects] Vercel preflight must not instantiate the application or invoke application providers and outgoing I/O.
 10. r[std-server-sdk.vercel.primitive-denial] Vercel rejects a required Clock or Random import when its production grant is explicitly `false`.
 11. r[std-server-sdk.vercel.env-selection] Vercel Env names must be distinct binding identifiers covered by production grants, using the Cloudflare name-selection requirements.
 12. r[std-server-sdk.vercel.env-capture] The generated Node entry captures only the selected named environment values at module initialization.
 13. r[std-server-sdk.vercel.env-access] Each worker's Env provider exposes selected string values only when the production grant covers the requested name.
 14. r[std-server-sdk.vercel.no-env-values] Vercel preparation emits selected names without reading or embedding their environment values.
-15. r[std-server-sdk.vercel.receipt-values] Its receipt records the output directory, portable runtime fingerprint, captured Wasm SHA-256, and emitted binding-module SHA-256.
+15. r[std-server-sdk.vercel.receipt-values] Its receipt records the output directory, portable runtime fingerprint, and captured Wasm SHA-256.
 16. r[std-server-sdk.vercel.output-root] The Vercel output directory must not equal or contain the selected root package directory.
 17. r[std-server-sdk.vercel.local-only] The Vercel task prepares local output without uploading or requesting deployment credentials.
 
@@ -520,7 +403,7 @@ uses the existing Deployment capability.
 2. r[std-server-sdk.vercel.output-layout] Function generations use `functions/<name>-<hash>.func`, where `hash` is the first 48 hexadecimal characters of the complete generation SHA-256.
 3. r[std-server-sdk.vercel.route-path] The catch-all route sets `request.path` to `/$1` so the Node runtime receives its matched pathname.
 4. r[std-server-sdk.vercel.function-config] Each function declares runtime `nodejs24.x`, handler `index.js`, launcher type `Nodejs`, and disabled launcher helpers.
-5. r[std-server-sdk.vercel.function-payload] A function generation includes captured Wasm, rebuilt bindings, the portable runtime, Node adapters, production grants and provenance.
+5. r[std-server-sdk.vercel.function-payload] A function generation includes captured Wasm, the portable runtime, Node adapters, production grants and provenance.
 6. r[std-server-sdk.vercel.output-owned] Vercel preparation refuses existing output without its SDK Vercel ownership record.
 7. r[std-server-sdk.vercel.output-integrity] Modified generations, unknown function directories, or an externally modified selector reject publication.
 8. r[std-server-sdk.vercel.output-selector] Publication atomically replaces regular `config.json` with a selector for the complete generation under `functions/`.
@@ -533,8 +416,8 @@ uses the existing Deployment capability.
 > **Note.** Local official builder and launcher checks do not establish
 > remote build or hosted deployment acceptance.
 
-The maintained [Vercel deployment controls](../../packages/server-sdk/test/vercel-deployment.test.ts)
+The maintained [Vercel deployment controls](../test/vercel-deployment.test.ts)
 cover ordinary tasks, artifact and policy checks, relocation, and emitted
-Node HTTP behavior. [Vercel output controls](../../packages/server-sdk/test/vercel-output.test.ts)
+Node HTTP behavior. [Vercel output controls](../test/vercel-output.test.ts)
 cover ownership, immutable function generations, selector publication and
 cancellation.

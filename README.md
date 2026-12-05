@@ -1,7 +1,7 @@
 # Server SDK
 
 Write an HTTP server in [hd](https://github.com/HerringtonDarkholme/hd-lang):
-one handler function, one shared state value and a pool of workers. Run it
+one handler function and shared state supplied by your application. Run it
 locally with `hd run`, then package the same program for Cloudflare Workers or
 Vercel.
 
@@ -12,16 +12,16 @@ fn handle!(request: Request, hits: &mut Hits) -> Response:
 
 pub fn main!() -> void $ HttpServer:
     hits := box(Hits { count: 0 })
-    serve!(4, hits, handle).expect("server")
+    serve!(fn!(request): handle!(request, hits)).expect("server")
 ```
 
 ## Requirements
 
-- The `hd` command, from [hd-lang](https://github.com/HerringtonDarkholme/hd-lang).
-  Install it with Cargo:
+- The `hd` command, [v0.0.9](https://github.com/HerringtonDarkholme/hd-lang/releases/tag/v0.0.9).
+  Install with Cargo:
 
   ```sh
-  cargo install hd-lang
+  cargo install hd-lang --version 0.0.9
   ```
 
 - Node.js 26. The local server and the deployment tasks run on it.
@@ -44,15 +44,14 @@ in `hd.toml`:
 
 ```toml
 [capabilities]
-"dep.server_sdk.server.HttpServer" = true
+HttpServer = true
 ```
 
 Replace `src/main.hd`:
 
 ```hd
-use dep.server_sdk.server.{HttpServer, serve}
-use std.http.{Request, Response}
-use std.serde.{Deserialize, Serialize}
+use std.encoding.{Deserialize, Serialize}
+use std.http.{HttpServer, Request, Response, serve}
 
 struct Hits:
     count: usize
@@ -69,13 +68,14 @@ struct Reply:
 fn handle!(request: Request, hits: &mut Hits) -> Response:
     input := match request.json::[Input]():
         .Ok(input) => input
+        .Err(.TooLarge(_)) => return Response::status(.ContentTooLarge)
         .Err(_) => return Response::status(.BadRequest)
     hits.count += 1
     Response::status(.Ok).set_json(Reply { count: hits.count, message: input.message })
 
 pub fn main!() -> void $ HttpServer:
     hits := box(Hits { count: 0 })
-    serve!(4, hits, handle).expect("server")
+    serve!(fn!(request): handle!(request, hits)).expect("server")
 ```
 
 Run it and send a request:
@@ -96,13 +96,10 @@ Two larger samples:
 
 ## Writing A Server
 
-`serve!(workers, state, handler)` runs until the server stops.
-
-| Argument | Meaning |
-| --- | --- |
-| `workers` | How many requests may be in progress at once. |
-| `state` | One value shared by every request, created with `box(...)`. |
-| `handler` | A function from a `Request` and `&mut` state to a `Response`. |
+`std.http.serve!(handler)` runs until the server stops. The handler takes
+one `Request` and returns a `Response`. Capture a `box(...)` in a closure
+or provide an application trait to share state across requests. Set concurrency
+with `$.use(HttpServer).with_limits(ServerLimits { concurrency: 4 })`.
 
 `Request` and `Response` are the ordinary `std.http` types, so reading JSON,
 setting headers and choosing a status work as they do elsewhere in hd.
@@ -118,7 +115,7 @@ fn handle!(request: Request, hits: &mut Hits) -> Response $ Clock:
 
 ```toml
 [capabilities]
-"dep.server_sdk.server.HttpServer" = true
+HttpServer = true
 Clock = true
 ```
 
@@ -128,8 +125,8 @@ Clock = true
 | --- | --- |
 | A handler runs longer than 20 seconds | The client gets `504`. |
 | A request times out or the client disconnects | The handler is cancelled and has 100 ms to clean up. |
-| A request body is larger than 1 MiB | The client gets `413`. |
-| Every worker is busy | The client gets `503` with `Retry-After`. |
+| A request body is larger than 1 MiB | The handler runs; buffered reads return `BodyError.TooLarge`. Map it to `413` if appropriate. |
+| The concurrency limit (64 by default) is reached | The client gets `503` with `Retry-After`. |
 | The process receives SIGTERM | New requests are refused and requests in progress finish before the server stops. |
 
 ## Local Settings
@@ -140,11 +137,8 @@ The local server listens on `127.0.0.1` only.
 | --- | --- | --- |
 | `HD_SERVER_PORT` | `8080` | Port to listen on. `0` picks any free port. |
 
-On start it prints one line of JSON with the port it chose:
-
-```json
-{"event":"listening","host":"127.0.0.1","port":8080,"pid":12345}
-```
+The built-in listener does not print SDK lifecycle JSON. Use a known port
+for local requests. Graceful shutdown uses std’s ten-second drain bound.
 
 ## Deploying
 
@@ -175,7 +169,7 @@ The deployed program gets the permissions in `[capabilities]`. Grants under
 Add `tasks/deploy-cloudflare.hd`:
 
 ```hd
-use dep.server_sdk.deployment.{
+use dep.server_sdk.{
     Artifacts,
     CloudflareOptions,
     Deployment,
@@ -189,7 +183,6 @@ pub fn main!() -> Result[void, DeploymentError] $ Console + Deployment:
             name: "my-server",
             artifacts: Artifacts {
                 wasm: "build/debug/my-server.wasm",
-                bindings: "build/debug/my-server.host.mjs",
                 output: "cloudflare",
             },
             compatibility_date: "2026-10-23",
@@ -218,7 +211,7 @@ A Worker handles up to eight requests at once. One more gets `503` with
 Add `tasks/deploy-vercel.hd`:
 
 ```hd
-use dep.server_sdk.deployment.{
+use dep.server_sdk.{
     Artifacts,
     Deployment,
     DeploymentError,
@@ -233,7 +226,6 @@ pub fn main!() -> Result[void, DeploymentError] $ Console + Deployment:
             name: "my-server",
             artifacts: Artifacts {
                 wasm: "build/debug/my-server.wasm",
-                bindings: "build/debug/my-server.host.mjs",
                 output: ".vercel/output",
             },
             supervisor: SupervisorPolicy {

@@ -24,10 +24,8 @@ const fail = (error) => {
   parentPort.close();
 };
 try {
-  const [runtime, packageRuntime, bindings, application] = await Promise.all([
+  const [runtime, application] = await Promise.all([
     import(program.runtimeURL),
-    import(program.packageRuntimeURL ?? program.runtimeURL),
-    import(program.bindingsURL),
     import(program.applicationURL),
   ]);
   const ready = () => {
@@ -38,9 +36,7 @@ try {
   };
   app = application.createApplication({
     module: program.module,
-    bindings,
-    createCoreHost: runtime.createCoreHost,
-    createPackageRuntime: packageRuntime.createPackageRuntime,
+    runtime,
     grants: program.grants,
     log: (record) => post("log", { record, request: record.lease ? (active?.id ?? null) : null }),
     onReady: ready,

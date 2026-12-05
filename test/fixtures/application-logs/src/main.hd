@@ -1,4 +1,4 @@
-use dep.server_sdk.server.{HttpServer, serve}
+use std.http.{HttpServer, serve}
 use std.http.{Request, Response}
 use std.ops.AsyncDisposable
 use std.time.{Clock, sleep, ms}
@@ -38,4 +38,4 @@ fn handle!(request: Request, _state: &mut State) -> Response $ Console + Clock:
 
 pub fn main!() -> void $ HttpServer + Console + Clock:
     _ := $.use(Console).write_sync("startup\n")
-    serve!(4, box(State {}), handle).expect("serve")
+    serve!(fn!(request): handle!(request, box(State {}))).expect("serve")

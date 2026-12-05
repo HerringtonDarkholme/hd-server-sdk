@@ -25,7 +25,6 @@ impl Deployment for RecordingDeployment:
                 directory: options.artifacts.output,
                 runtime_fingerprint: "runtime",
                 wasm_sha256: "wasm",
-                bindings_sha256: "bindings",
             },
         )
 
@@ -36,14 +35,13 @@ impl Deployment for RecordingDeployment:
                 directory: options.artifacts.output,
                 runtime_fingerprint: "runtime",
                 wasm_sha256: "wasm",
-                bindings_sha256: "bindings",
             },
         )
 
 it("deployment options default to no environment bindings"):
     options := CloudflareOptions {
         name: "example",
-        artifacts: Artifacts { wasm: "app.wasm", bindings: "app.host.mjs", output: "cloudflare" },
+        artifacts: Artifacts { wasm: "app.wasm", output: "cloudflare" },
         compatibility_date: "2026-10-23",
     }
     assert_equal(
@@ -58,11 +56,7 @@ it("deployment facade forwards options to the selected capability"):
         cloudflare!(
             CloudflareOptions {
                 name: "example",
-                artifacts: Artifacts {
-                    wasm: "app.wasm",
-                    bindings: "app.host.mjs",
-                    output: "cloudflare",
-                },
+                artifacts: Artifacts { wasm: "app.wasm", output: "cloudflare" },
                 compatibility_date: "2026-10-23",
                 env_bindings: ["APP_MODE"],
             },
@@ -76,11 +70,7 @@ it("deployment facade forwards options to the selected capability"):
                 reason="runtime identity is preserved",
             )
             assert_equal(receipt.wasm_sha256, "wasm", reason="Wasm identity is preserved")
-            assert_equal(
-                receipt.bindings_sha256,
-                "bindings",
-                reason="binding identity is preserved",
-            )
+
         .Err(_) => panic("the recording capability succeeds")
     assert_equal(provider.names.len(), 1, reason="one call reaches the selected capability")
     assert_equal(provider.names[0], "example", reason="the selected Worker name is preserved")
@@ -88,11 +78,7 @@ it("deployment facade forwards options to the selected capability"):
 it("Vercel options default to no environment bindings"):
     options := VercelOptions {
         name: "example",
-        artifacts: Artifacts {
-            wasm: "app.wasm",
-            bindings: "app.host.mjs",
-            output: ".vercel/output",
-        },
+        artifacts: Artifacts { wasm: "app.wasm", output: ".vercel/output" },
         supervisor: SupervisorPolicy {
             workers: 1,
             startup_ms: 3000,
@@ -115,11 +101,7 @@ it("Vercel facade forwards options to the selected capability"):
         vercel!(
             VercelOptions {
                 name: "vercel-example",
-                artifacts: Artifacts {
-                    wasm: "app.wasm",
-                    bindings: "app.host.mjs",
-                    output: ".vercel/output",
-                },
+                artifacts: Artifacts { wasm: "app.wasm", output: ".vercel/output" },
                 supervisor: SupervisorPolicy {
                     workers: 1,
                     startup_ms: 3000,

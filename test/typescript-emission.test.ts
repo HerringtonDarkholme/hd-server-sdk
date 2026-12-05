@@ -8,11 +8,10 @@ import {
   emitTypeScriptJavaScript,
   readTypeScriptJavaScript,
 } from "../packaging/typescript-emission.ts";
-import { fixedBindingsModule } from "../packaging/companion.ts";
 
 test("published SDK modules are runnable JavaScript with JavaScript specifiers", async () => {
   const names = [
-    "packaging/contract-bindings.ts",
+    "adapters/wire-server.ts",
     "adapters/application.ts",
     "adapters/dispatcher.ts",
     "adapters/console.ts",
@@ -48,10 +47,4 @@ test("SDK TypeScript emission rejects non-erasable syntax", () => {
     () => emitTypeScriptJavaScript("enum Direction { Left, Right }\n", "direction.ts"),
     /cannot strip direction\.ts/,
   );
-});
-
-test("published bindings import the emitted contract module", () => {
-  const source = fixedBindingsModule(new Uint8Array(), "runtime");
-  assert.match(source, /from "\.\/sdk\/contract-bindings\.js"/);
-  assert.doesNotMatch(source, /\.ts["']/);
 });

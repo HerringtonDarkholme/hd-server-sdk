@@ -5,14 +5,13 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createCoreHost } from "../../../host/core.ts";
-import { createPackageRuntime } from "../../../host/package-providers.ts";
+import { runtime, runtimeURL } from "./helpers/host.ts";
 import { createApplication } from "../adapters/application.ts";
 import { createSupervisor } from "../adapters/supervisor.ts";
 
-const root = fileURLToPath(new URL("../../../", import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
 const hd = process.env.HD_SDK_TEST_HD ?? resolve(root, "target/debug/hd");
-let directory, module, bindings, bindingsURL, source;
+let directory, module;
 before(async () => {
   directory = mkdtempSync(join(root, ".cache-muse-sdk-logs-"));
   const app = join(directory, "app");
@@ -20,10 +19,7 @@ before(async () => {
   const manifest = join(app, "hd.toml");
   writeFileSync(
     manifest,
-    readFileSync(manifest, "utf8").replace(
-      'path = "../../.."',
-      "path = " + JSON.stringify(join(root, "packages/server-sdk")),
-    ),
+    readFileSync(manifest, "utf8").replace('path = "../../.."', "path = " + JSON.stringify(root)),
   );
   execFileSync(hd, ["build"], {
     cwd: app,
@@ -33,14 +29,6 @@ before(async () => {
   });
   const build = join(app, "build/debug");
   module = new WebAssembly.Module(readFileSync(join(build, "application_logs.wasm")));
-  bindingsURL = pathToFileURL(
-    join(
-      build,
-      readdirSync(build).find((item) => item.endsWith(".host.mjs")),
-    ),
-  ).href;
-  bindings = await import(bindingsURL);
-  source = bindings.interfaces.find((item) => !item.handle);
 });
 after(() => {
   if (directory) {
@@ -61,22 +49,29 @@ test("actual concurrent HD handler and cleanup logs retain their lease and corou
     ports = [];
   const app = createApplication({
     module,
-    createPackageRuntime,
-    bindings: {
-      ...bindings,
-      bind(runtime, providers) {
-        const server = providers.get(source.module),
-          console = server.console;
-        server.console = (id, context) => {
-          const value = console(id, context);
-          ports.push({ id, value });
-          return value;
-        };
-        return bindings.bind(runtime, providers);
+    runtime: {
+      ...runtime,
+      createCoreHost(sink, env, layer) {
+        return runtime.createCoreHost(sink, env, {
+          ...layer,
+          providers(context) {
+            const result = layer.providers(context),
+              server = result.traits["hd:HttpServer"],
+              actual = server.console;
+            server.console = (id) => {
+              const handle = actual(id);
+              ports.push({
+                id,
+                value: { write_sync: (text) => server["Console.write_sync"](handle, text) },
+              });
+              return handle;
+            };
+            return result;
+          },
+        });
       },
     },
-    createCoreHost,
-    grants: { [source.selectors[0]]: true, Console: true, Clock: true },
+    grants: { HttpServer: true, Console: true, Clock: true },
     log: (record) => records.push({ owner: owner.getStore(), record }),
   });
   try {
@@ -115,10 +110,8 @@ test("actual HD Console denial returns NotGranted and produces no application re
   const records = [];
   const app = createApplication({
     module,
-    createPackageRuntime,
-    bindings,
-    createCoreHost,
-    grants: { [source.selectors[0]]: true, Console: false, Clock: true },
+    runtime,
+    grants: { HttpServer: true, Console: false, Clock: true },
     log: (record) => records.push(record),
   });
   try {
@@ -144,11 +137,9 @@ test(
     const supervisor = createSupervisor({
       program: {
         module,
-        bindingsURL,
-        runtimeURL: new URL("../../../host/core.ts", import.meta.url).href,
-        packageRuntimeURL: new URL("../../../host/package-providers.ts", import.meta.url).href,
+        runtimeURL,
         applicationURL: new URL("../adapters/application.ts", import.meta.url).href,
-        grants: { [source.selectors[0]]: true, Console: true, Clock: true },
+        grants: { HttpServer: true, Console: true, Clock: true },
       },
       policy: {
         workers: 2,

@@ -1,6 +1,5 @@
-use dep.server_sdk.server.{HttpServer, serve}
-use std.http.{Request, Response}
-use std.serde.{Deserialize, Serialize}
+use std.encoding.{Deserialize, Serialize}
+use std.http.{HttpServer, Request, Response, serve}
 use std.time.{Clock, sleep, ms}
 
 struct Hits:
@@ -18,6 +17,7 @@ struct Reply:
 fn handle!(request: Request, hits: &mut Hits) -> Response $ Clock:
     input := match request.json::[Input]():
         .Ok(input) => input
+        .Err(.TooLarge(_)) => return Response::status(.ContentTooLarge)
         .Err(_) => return Response::status(.BadRequest)
     hits.count += 1
     count := hits.count
@@ -27,5 +27,5 @@ fn handle!(request: Request, hits: &mut Hits) -> Response $ Clock:
 
 pub fn main!() -> void $ HttpServer + Clock + Console:
     hits := box(Hits { count: 0 })
-    serve!(4, hits, handle).expect("server")
+    serve!(fn!(request): handle!(request, hits)).expect("server")
     println("total ${hits.count}")

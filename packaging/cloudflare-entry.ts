@@ -28,9 +28,7 @@ export function environmentNames(grants, names) {
 }
 export function entrySource(names) {
   return `import module from './app.wasm';
-import * as bindings from './bindings.js';
-import { createCoreHost } from './runtime/core.js';
-import { createPackageRuntime } from './runtime/package-providers.js';
+import * as runtime from './runtime/core.js';
 import { createApplication } from './sdk/application.js';
 import { createFetchHandler } from './sdk/fetch.js';
 import grants from './grants.json';
@@ -41,7 +39,7 @@ export default {fetch(request,bindingsEnv){
  try {if(!handler){
   const environment=Object.freeze(Object.fromEntries(names.map(name=>[name,typeof bindingsEnv[name]==='string'?bindingsEnv[name]:null])));
   const portableCore=(sink,env,layer)=>{
-   const result=createCoreHost(sink,env,{...layer,providers(context){
+   const result=runtime.createCoreHost(sink,env,{...layer,providers(context){
     const platform=layer.providers(context);
     return {...platform,traits:{...platform.traits,'hd:Env':{
      get(name){return context.grant.coversName('Env',name)&&Object.hasOwn(environment,name)?environment[name]:null;},
@@ -53,7 +51,7 @@ export default {fetch(request,bindingsEnv){
    return result;
   };
   const sink={out:text=>console.log(text),err:text=>console.error(text)};
-  const app=createApplication({module,bindings,createCoreHost:portableCore,createPackageRuntime,grants,sink,
+  const app=createApplication({module,runtime:{...runtime,createCoreHost:portableCore},grants,sink,
    log:record=>(record.stream==='err'?console.error:console.log)(JSON.stringify(record))});
   app.start();handler=createFetchHandler(app,{sink});
  }

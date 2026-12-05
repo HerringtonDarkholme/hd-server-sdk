@@ -1,0 +1,44 @@
+use std.http.{Body, BodySink, HttpServer, Request, RequestInfo, Response, ServerLimits, serve}
+use std.io.{Read, Write}
+use std.time.{Clock, ms, sleep}
+
+fn chunks!(sink: BodySink) -> void $ Clock:
+    let mut out = sink
+    out.write!("first".to_utf8()).expect("first chunk")
+    sleep!(ms(1))
+    out.write!("second".to_utf8()).expect("second chunk")
+    out.close()
+
+fn failing!(sink: BodySink) -> void $ Clock:
+    let mut out = sink
+    out.write!("head".to_utf8()).expect("first stream chunk")
+    # Leave the pipe open until the host has accepted its response head.
+    sleep!(ms(1))
+    for _ in 0..4:
+        _ := out.write!("tail".to_utf8())
+    out.close()
+
+fn handle!(request: Request) -> Response $ Clock + RequestInfo:
+    match request.url.path:
+        "/failed-stream" =>
+            let (sink, body) = Body::pipe(1)
+            $.use(RequestInfo).wait_until(failing(sink))
+            Response { status: .Other(209), body: body }
+        "/stream" =>
+            let (sink, body) = Body::pipe(1)
+            $.use(RequestInfo).wait_until(chunks(sink))
+            Response { status: .Ok, body: body }
+        "/upload" =>
+            let mut reader = request.body.reader().expect("upload reader")
+            Response::status(.Ok).set_bytes(reader.read_to_end!().expect("upload bytes"))
+        "/limit" =>
+            match request.body.bytes():
+                .Err(.TooLarge(_)) => Response::status(.ContentTooLarge)
+                .Ok(data) => Response::status(.Ok).set_bytes(data)
+                .Err(_) => Response::status(.BadRequest)
+        _ => Response::status(.NotFound)
+
+pub fn main!() -> void $ HttpServer + Clock:
+    server := $.use(HttpServer).with_limits(ServerLimits { concurrency: 2, body: 2 })
+    $.with(HttpServer=server):
+        serve!(handle).expect("server")

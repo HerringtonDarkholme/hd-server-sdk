@@ -16,14 +16,8 @@ function paths(options, context) {
   return {
     rootDirectory,
     wasmPath: resolve(rootDirectory, options.artifacts.wasm),
-    bindingsPath: resolve(rootDirectory, options.artifacts.bindings),
     outputDirectory: resolve(rootDirectory, options.artifacts.output),
     name: options.name,
-    expectedSDKIdentity: Object.freeze({
-      package: identity.package,
-      version: identity.version,
-      trait_path: "server.HttpServer",
-    }),
   };
 }
 const result = async (operation) => {
@@ -35,7 +29,6 @@ const result = async (operation) => {
         directory: receipt.directory,
         runtime_fingerprint: receipt.runtimeFingerprint,
         wasm_sha256: receipt.wasmSha256,
-        bindings_sha256: receipt.bindingsSha256,
       },
     };
   } catch (error) {

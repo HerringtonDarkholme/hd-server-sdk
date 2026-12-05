@@ -1,0 +1,6 @@
+[package]
+name = "wire_server_probe"
+[capabilities]
+HttpServer = true
+Clock = true
+Console = true

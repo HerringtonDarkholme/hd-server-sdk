@@ -7,7 +7,6 @@ export const runtimeSources = Object.freeze({
   "core-package.js": "host/core-package.ts",
   "session.js": "host/session.ts",
   "checked-report.js": "host/checked-report.ts",
-  "float.js": "host/float.ts",
   "journal.js": "host/journal.ts",
   "run-support.js": "host/run-support.ts",
   "wire.js": "host/wire.ts",
