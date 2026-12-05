@@ -19,8 +19,9 @@ functions. Hosted deployment acceptance remains unproven.
 
 ## Building And Testing
 
-Build `hd` from the [hd-lang](https://github.com/HerringtonDarkholme/hd-lang)
-repository (`cargo build -p hd_command --features wasmtime`), then run
+This migration requires hd-lang v0.0.9 or newer and Node.js 26.13.1 for
+`hd test` and the JavaScript test command below. Install `hd` from
+[hd-lang](https://github.com/HerringtonDarkholme/hd-lang), then run
 `hd run` from `examples/server-api`, granting `HttpServer` in the
 application's manifest. The sample accepts a JSON object with a `message`
 string; malformed JSON returns 400. `POST /slow` suspends for 150 ms and
@@ -41,11 +42,10 @@ The library test uses std’s `ScriptedServer` with the same handler shape.
 The live test runs the actual sample through the built-in server:
 
 ```sh
-node --test test/*.test.ts
+HD_SDK_TEST_HD=/path/to/hd node --test --test-concurrency=1 test/*.test.ts
 ```
 
-`HD_SDK_TEST_HD` names a compiler built from hd-lang main. Released v0.0.8
-does not have `serve!`; this migration requires the next hd-lang release.
+`HD_SDK_TEST_HD` names an installed hd-lang v0.0.9 or newer compiler.
 This repository has no tracked CI workflow to alter. No test needs a public
 listener, external network service or deployment credentials.
 
