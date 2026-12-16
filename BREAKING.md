@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.3.0 — 2026-12-16
+
 - Requires hd-lang v0.0.12. The portable runtime snapshot follows its host
   ABI and now includes `time.js`.
 - The `hd:HttpServer` provider that `createApplication` installs crosses
