@@ -19,7 +19,7 @@ functions. Hosted deployment acceptance remains unproven.
 
 ## Building And Testing
 
-This migration requires hd-lang v0.0.9 or newer and Node.js 26.13.1 for
+This migration requires hd-lang v0.0.12 and Node.js 26.13.1 for
 `hd test` and the JavaScript test command below. Install `hd` from
 [hd-lang](https://github.com/HerringtonDarkholme/hd-lang), then run
 `hd run` from `examples/server-api`, granting `HttpServer` in the
@@ -45,9 +45,9 @@ The live test runs the actual sample through the built-in server:
 HD_SDK_TEST_HD=/path/to/hd node --test --test-concurrency=1 test/*.test.ts
 ```
 
-`HD_SDK_TEST_HD` names an installed hd-lang v0.0.9 or newer compiler.
+`HD_SDK_TEST_HD` names an installed hd-lang v0.0.12 compiler.
 Set `HD_SDK_TEST_HD_LANG` to a checkout of the same compiler revision
-(the v0.0.9 tag for that release) for the portable-runtime source-parity
+(the v0.0.12 tag for that release) for the portable-runtime source-parity
 maintenance check.
 This repository has no tracked CI workflow to alter. No test needs a public
 listener, external network service or deployment credentials.

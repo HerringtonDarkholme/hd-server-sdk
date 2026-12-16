@@ -13,6 +13,35 @@ const bytes = (chunks, size) => {
   }
   return out;
 };
+// std.time crosses the host ABI in nanoseconds: `Duration { nanos: i64 }`,
+// and `Timestamp`/`Instant` as Rust's normalized Timespec `{ seconds: i64,
+// nanos: u32 }`. These follow hd-lang host/time.ts, which the built-in clock
+// and server use. cost: fixed-width IEEE-754/BigInt arithmetic per call.
+const BILLION = 1_000_000_000n;
+const MILLION = 1_000_000n;
+const floatBits = new DataView(new ArrayBuffer(8));
+// Scale the exact IEEE value of a millisecond reading, then floor once in
+// integer arithmetic; `ms * 1e6` would round a second time.
+function millisecondsNanos(value) {
+  if (!Number.isFinite(value)) throw new RangeError("clock milliseconds must be finite");
+  floatBits.setFloat64(0, value);
+  const raw = floatBits.getBigUint64(0);
+  const exponent = Number((raw >> 52n) & 2047n);
+  const fraction = raw & ((1n << 52n) - 1n);
+  const mantissa = exponent === 0 ? fraction : fraction | (1n << 52n);
+  const shift = exponent === 0 ? -1074 : exponent - 1075;
+  const scaled = (raw >> 63n ? -mantissa : mantissa) * MILLION;
+  return shift >= 0 ? scaled << BigInt(shift) : scaled >> BigInt(-shift);
+}
+function timePoint(total) {
+  const remainder = total % BILLION;
+  const seconds = total / BILLION - (remainder < 0n ? 1n : 0n);
+  return { seconds, nanos: Number(remainder < 0n ? remainder + BILLION : remainder) };
+}
+// Host timers count whole milliseconds. Round a positive duration up, so a
+// nonzero sleep never becomes a zero timeout.
+const timerMilliseconds = (nanos) => Number(nanos <= 0n ? 0n : (nanos + MILLION - 1n) / MILLION);
+
 // Package-host providers use named enum fields; built-in codecs use flat fields.
 // Follow SpiderMonkey StructuredClone.cpp: a work stack and remembered nodes,
 // so metadata never consumes the JS stack.
@@ -113,14 +142,14 @@ export function createWireServer({ runtime, lookup, accept, grant, log }) {
     start(requested) {
       if (!grant.allows("HttpServer"))
         return { ok: false, error: { tag: "NotGranted", address: "platform" } };
-      const deadline = BigInt(DEADLINE_MS);
+      const deadline = BigInt(DEADLINE_MS) * MILLION;
       limits = {
         ...requested,
         concurrency: Math.min(requested.concurrency, ACTIVE_LIMIT),
         body: Math.min(requested.body, BODY_LIMIT),
         headers: Math.min(requested.headers, HEADER_LIMIT),
         deadline: {
-          millis: requested.deadline.millis < deadline ? requested.deadline.millis : deadline,
+          nanos: requested.deadline.nanos < deadline ? requested.deadline.nanos : deadline,
         },
       };
       return ok(limits);
@@ -129,20 +158,16 @@ export function createWireServer({ runtime, lookup, accept, grant, log }) {
       return accept(context, (lease) => {
         const body = lease.request.body;
         lease.readAt = Math.min(body.length, limits.body);
+        const left =
+          limits.deadline.nanos -
+          (millisecondsNanos(performance.now()) - millisecondsNanos(lease.admitted));
         return {
           id: lease.id,
           request: builtin({ ...lease.request, body: body.slice(0, lease.readAt) }),
           more: lease.readAt < body.length,
           scoped: true,
           client_address: lease.clientAddress ?? "",
-          budget: {
-            millis: BigInt(
-              Math.max(
-                0,
-                Number(limits.deadline.millis) - Math.ceil(performance.now() - lease.admitted),
-              ),
-            ),
-          },
+          budget: { nanos: left > 0n ? left : 0n },
         };
       });
     },
@@ -202,15 +227,15 @@ export function createWireServer({ runtime, lookup, accept, grant, log }) {
     },
     "Clock.now": (id) => {
       scoped(id);
-      return BigInt(Date.now());
+      return timePoint(BigInt(Date.now()) * MILLION);
     },
     "Clock.monotonic": (id) => {
       scoped(id);
-      return BigInt(Math.floor(performance.now()));
+      return timePoint(millisecondsNanos(performance.now()));
     },
-    "Clock.sleep": (id, duration) =>
+    "Clock.sleep": (id, nanos) =>
       scoped(id).operation(context, (resolve) => {
-        const due = performance.now() + Number(duration);
+        const due = performance.now() + timerMilliseconds(nanos);
         let timer;
         const arm = () => {
           const left = due - performance.now();

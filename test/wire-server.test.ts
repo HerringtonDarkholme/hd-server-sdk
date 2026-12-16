@@ -111,9 +111,14 @@ test("a failed std response pipe is a network error and does not poison later re
               () => undefined,
             );
           };
-          server["Clock.monotonic"] = (id) => now(id) + (ticks.get(id) ?? 0n);
+          // An Instant crosses as { seconds, nanos }; a Duration as i64 nanoseconds.
+          server["Clock.monotonic"] = (id) => {
+            const at = now(id),
+              total = at.seconds * 1_000_000_000n + BigInt(at.nanos) + (ticks.get(id) ?? 0n);
+            return { seconds: total / 1_000_000_000n, nanos: Number(total % 1_000_000_000n) };
+          };
           server["Clock.sleep"] = (id, duration) => {
-            if (!blocked.has(id) || duration !== 20000n) return sleep(id, duration);
+            if (!blocked.has(id) || duration !== 20_000_000_000n) return sleep(id, duration);
             const wait = sleep(id, 0n);
             return runtime.pendingOperation(
               wait.poll,

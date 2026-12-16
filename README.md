@@ -17,11 +17,11 @@ pub fn main!() -> void $ HttpServer:
 
 ## Requirements
 
-- The `hd` command, [v0.0.9](https://github.com/HerringtonDarkholme/hd-lang/releases/tag/v0.0.9).
+- The `hd` command, [v0.0.12](https://github.com/HerringtonDarkholme/hd-lang/releases/tag/v0.0.12).
   Install with Cargo:
 
   ```sh
-  cargo install hd-lang --version 0.0.9
+  cargo install hd-lang --version 0.0.12
   ```
 
 - Node.js 26. The local server and the deployment tasks run on it.

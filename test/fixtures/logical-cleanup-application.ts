@@ -21,14 +21,17 @@ export function createApplication(options) {
             const actualNow = wire["Clock.monotonic"],
               actualSleep = wire["Clock.sleep"];
             const ticks = new Map();
+            // std.time crosses an Instant as { seconds, nanos } and a sleep's
+            // Duration as i64 nanoseconds.
             wire["Clock.monotonic"] = (id) => {
               actualNow(id);
-              return ticks.get(id) ?? 0n;
+              const total = ticks.get(id) ?? 0n;
+              return { seconds: total / 1_000_000_000n, nanos: Number(total % 1_000_000_000n) };
             };
             wire["Clock.sleep"] = (id, duration) => {
               const amount = BigInt(duration);
-              if (amount !== 100n) return actualSleep(id, duration);
-              Atomics.store(observation, 1, Number(amount));
+              if (amount !== 100_000_000n) return actualSleep(id, duration);
+              Atomics.store(observation, 1, Number(amount / 1_000_000n));
               Atomics.add(observation, 0, 1);
               Atomics.notify(observation, 0);
               if (hold)

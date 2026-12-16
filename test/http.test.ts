@@ -125,7 +125,7 @@ test("every transport setting is refused in its fixed order before any fetch", a
     calls++;
     return answer();
   };
-  const timeout = { millis: 1000n };
+  const timeout = { nanos: 1_000_000_000n };
   for (const [settings, name] of [
     [{ dns_servers: ["10.0.0.2"], tls_roots: ["root"] }, "resolver"],
     [{ dns_servers: [] }, "resolver"],
@@ -134,7 +134,7 @@ test("every transport setting is refused in its fixed order before any fetch", a
     [{ connect_timeout: timeout }, "connect_timeout"],
     [{ tls_handshake_timeout: timeout }, "tls_handshake_timeout"],
     [{ response_header_timeout: timeout }, "response_header_timeout"],
-    [{ body_read_timeout: { millis: 0n } }, "body_read_timeout"],
+    [{ body_read_timeout: { nanos: 0n } }, "body_read_timeout"],
   ]) {
     const result = await operation(request("https://denied.test/", settings), {
       Http: false,

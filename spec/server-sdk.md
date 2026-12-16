@@ -4,7 +4,7 @@ Status: library specification draft.
 
 The SDK supplies deployment tasks and JavaScript platform adapters. Local
 serving is owned by [std.http](https://github.com/HerringtonDarkholme/hd-lang/blob/main/spec/std/http.md#serving).
-This migration requires hd-lang v0.0.9 or newer.
+This migration requires hd-lang v0.0.12.
 
 ## Request Values
 

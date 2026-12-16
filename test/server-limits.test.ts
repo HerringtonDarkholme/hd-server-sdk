@@ -37,13 +37,13 @@ test("changing Fetch policy also changes WireServer caps and early admission", {
       concurrency: 100,
       body: 1e7,
       headers: 1e6,
-      deadline: { millis: 100000n },
+      deadline: { nanos: 100_000_000_000n },
     };
     assert.deepEqual(wire.provider.start(requested), {
       ok: true,
-      value: { concurrency: 11, body: 2097168, headers: 65552, deadline: { millis: 30000n } },
+      value: { concurrency: 11, body: 2097168, headers: 65552, deadline: { nanos: 30_000_000_000n } },
     });
-    const lower = { concurrency: 2, body: 3, headers: 4, deadline: { millis: 5n } };
+    const lower = { concurrency: 2, body: 3, headers: 4, deadline: { nanos: 5n } };
     assert.deepEqual(wire.provider.start(lower), { ok: true, value: lower });
     wire.provider.respond({}, { body: new Uint8Array(policy.BODY_LIMIT), headers: [] }, true);
     assert.equal(lease.oversized, false);
